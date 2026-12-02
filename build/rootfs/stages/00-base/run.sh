@@ -28,7 +28,7 @@ locale-gen en_US.UTF-8
 update-locale LANG=en_US.UTF-8
 
 # systemd services
-SYSTEMD_OFFLINE=1 systemctl enable ssh.service systemd-resolved.service systemd-networkd.service systemd-timesyncd.service serial-getty@ttyS0.service
+SYSTEMD_OFFLINE=1 systemctl enable ssh.service systemd-resolved.service systemd-networkd.service systemd-timesyncd.service serial-getty@ttyS0.service serial-getty@ttyS1.service
 SYSTEMD_OFFLINE=1 systemctl disable systemd-networkd-wait-online.service || true
 
 # clear machine-id

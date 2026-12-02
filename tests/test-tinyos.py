@@ -46,7 +46,7 @@ def main():
     "-drive", f"if=pflash,format=raw,file={variables}",
     "-drive", f"file={OVERLAY},format=qcow2,if=virtio",
     "-nic", "none",
-    "-nographic",
+    "-display", "none", "-serial", "null", "-serial", "stdio", "-monitor", "none",
     "-no-reboot",
   ]
   child = pexpect.spawn(command[0], command[1:], cwd=ROOT, encoding="utf-8", codec_errors="replace", timeout=180)
