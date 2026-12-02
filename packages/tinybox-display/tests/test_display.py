@@ -8,7 +8,7 @@ from unittest import mock
 
 from tinybox_display.client import encode_command
 from tinybox_display.bmc import bmc_ip, read_bmc_password
-from tinybox_display.service import SleepScreen, StatusScreen, display_enabled, downsample, parse_command
+from tinybox_display.service import SleepScreen, StatusScreen, WelcomeScreen, display_enabled, downsample, parse_command
 from tinybox_display.stats import InventoryGPUStats, Stats
 
 
@@ -85,6 +85,15 @@ class BMCTests(unittest.TestCase):
       self.assertEqual(screen.bmc_password.text, "BMC PW: generated-secret")
       self.assertEqual(screen.bmc_ip.text, "BMC: 192.0.2.10")
       self.assertEqual(screen.ip.text, "IP: 192.0.2.20")
+  def test_welcome_screen_shows_docs_and_provisioned_bmc_credentials(self):
+    with tempfile.TemporaryDirectory() as directory:
+      path = Path(directory) / "bmc_password"
+      path.write_text("BMC_PASSWORD='generated-secret'\n")
+      with mock.patch("tinybox_display.service.bmc_ip", return_value="192.0.2.10"):
+        screen = WelcomeScreen(path)
+    self.assertEqual(screen.bmc_password.text, "generated-secret")
+    self.assertEqual(screen.bmc_ip.text, "192.0.2.10")
+    self.assertEqual(screen.desc2.text, "BMC IP & Passwd")
 
   def test_display_ignores_missing_or_malformed_credentials(self):
     with tempfile.TemporaryDirectory() as directory:

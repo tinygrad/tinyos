@@ -176,6 +176,24 @@ def ensure_mount(plan, runner, fstab_path, mountpoint_path):
     command(runner, ["mount", str(mountpoint_path)])
   command(runner, ["chown", "tiny:tiny", str(mountpoint_path)])
 
+def mount_is_configured(plan, fstab_path, mountpoint_path):
+  if plan.action == "none": return True
+  if plan.action != "configure" or str(mountpoint_path) not in (plan.mountpoints or []):
+    return False
+  expected = [f"UUID={plan.uuid}", str(mountpoint_path), "ext4", "defaults,nofail", "0", "0"]
+  try:
+    content = Path(fstab_path).read_text(encoding="utf-8")
+  except OSError:
+    return False
+  matches = []
+  for line in content.splitlines():
+    stripped = line.strip()
+    if not stripped or stripped.startswith("#"): continue
+    fields = stripped.split()
+    if len(fields) >= 2 and fields[1] == str(mountpoint_path):
+      matches.append(fields)
+  return matches == [expected]
+
 def execute_raid(plan, inventory, runner, fstab_path="/etc/fstab", mountpoint_path="/raid"):
   if plan.action == "none": return "not required"
   created = plan.action == "create"

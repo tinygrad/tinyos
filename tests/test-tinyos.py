@@ -57,6 +57,14 @@ def main():
       child.sendline("tiny")
       child.expect("Password:")
       child.sendline("tiny")
+      child.expect("Current timezone is")
+      child.expect(r"\[y/N\]:")
+      child.sendline("")
+      child.expect("SSH key source")
+      child.sendline("")
+      child.expect("Update packages now?")
+      child.sendline("")
+      child.expect("First setup complete.")
       child.expect(r"tiny@tinybox:.*\$ ")
       checks = rf"""
 set -e
@@ -72,13 +80,23 @@ test "$(systemctl show tinybox-provision.service --property=ActiveState --value)
 test "$(systemctl show tinybox-provision.service --property=Result --value)" = success
 test "$(tinybox-provision | jq -r .status)" = unsupported
 test ! -e /root/.bmc_password
-test ! -e /var/lib/tinybox/provision-state.json
+test ! -e /var/lib/tinybox/provision-complete
+test ! -e /home/tiny/.before_firstsetup
+! grep -q tinybox-firstsetup /home/tiny/.profile
+test -f /home/tiny/.bashrc
+grep -q BASH_VERSION /home/tiny/.profile
+grep -q HOME/.bashrc /home/tiny/.profile
 printf 'ROOT_PARTITION_BYTES=%s\nROOT_FILESYSTEM_BYTES=%s\n' "$partition_size" "$filesystem_size"
 echo TINYOS_BOOT_"OK"
 """
       child.sendline("sudo -n bash -c " + shlex.quote(checks))
       child.expect("TINYOS_BOOT_OK", timeout=60)
       child.expect(r"tiny@tinybox:.*\$ ")
+      child.sendline("sudo -n tinybox-firstsetup-revert")
+      child.expect("First-login setup state restored.", timeout=60)
+      child.expect(r"tiny@tinybox:.*\$ ")
+      child.sendline("test -f /home/tiny/.before_firstsetup && grep -q tinybox-firstsetup /home/tiny/.profile && grep -q ssh-ed25519 /home/tiny/.ssh/authorized_keys && echo FIRSTSETUP_REVERT_OK")
+      child.expect("FIRSTSETUP_REVERT_OK")
       child.sendline("sudo poweroff")
       child.expect(pexpect.EOF, timeout=60)
   except Exception as error:
@@ -87,7 +105,7 @@ echo TINYOS_BOOT_"OK"
   finally:
     if child.isalive():
       child.close(force=True)
-  print(f"PASS: offline boot, login, storage growth, and stateless provisioning ({LOG})")
+  print(f"PASS: offline boot, first setup/revert, storage growth, and completion marker ({LOG})")
 
 
 if __name__ == "__main__":

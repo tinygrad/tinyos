@@ -17,6 +17,8 @@ dependencies = [
 [project.scripts]
 tinyos-runtime-setup = "tinyos_runtime.setup:main"
 tinyos-runtime-update = "tinyos_runtime.update:main"
+tinybox-firstsetup = "tinyos_runtime.firstsetup:main"
+tinybox-firstsetup-revert = "tinyos_runtime.firstsetup:revert_main"
 tinybox-button = "tinybox_button.button:main"
 tinybox-display = "tinybox_display.cli:main"
 tinybox-hardware = "tinybox_hardware.hardware:main"

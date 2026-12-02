@@ -2,6 +2,8 @@
 set -euxo pipefail
 
 export UV_TOOL_BIN_DIR=/usr/local/bin
+export UV_TOOL_DIR=/usr/local/share/uv/tools
+export UV_PYTHON_INSTALL_DIR=/usr/local/share/uv/python
 export UV_PYTHON="$TINYOS_PYTHON_VERSION"
 
 case "$TINYOS_RUNTIME_SOURCE" in
@@ -28,4 +30,6 @@ tinybox-display --help > /dev/null
 tinybox-button --help > /dev/null
 tinybox-provision --help > /dev/null
 tinyos-runtime-update --help > /dev/null
+tinybox-firstsetup --help > /dev/null
+tinybox-firstsetup-revert --help > /dev/null
 SYSTEMD_OFFLINE=1 tinyos-runtime-setup

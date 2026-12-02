@@ -129,6 +129,7 @@ class SetupTest(unittest.TestCase):
     provision_unit = (unit_dir / "tinybox-provision.service").read_text()
     self.assertNotIn("ConditionPathExists=/etc/tinybox/provision-requested", provision_unit)
     self.assertIn("Before=multi-user.target\n", provision_unit)
+    self.assertIn("After=tinybox-hardware.service tinybox-display.service\n", provision_unit)
     self.assertIn("ExecStart=/root/.local/share/uv/tools/tinyos-runtime/bin/tinybox-provision\n", provision_unit)
     self.assertEqual(self.calls, [
       ["enable", "tinybox-hardware.service"],

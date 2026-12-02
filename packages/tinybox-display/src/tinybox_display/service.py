@@ -14,7 +14,7 @@ from socketserver import StreamRequestHandler, UnixStreamServer
 
 from tinyturing.components import (
   Anchor, AnimatedText, Component, ComponentParent, HorizontalProgressBar,
-  LineGraph, MultiCollidingDVDImage, Rectangle, Text, VerticalProgressBar,
+  LineGraph, MultiCollidingDVDImage, Rectangle, Text, VerticalProgressBar, Image,
 )
 from tinyturing.display import Display, HEIGHT, WIDTH
 
@@ -22,7 +22,7 @@ from tinybox_display.client import COMMANDS
 from tinybox_display.bmc import DEFAULT_CREDENTIALS, bmc_ip, read_bmc_password
 from tinybox_display.stats import Stats
 
-DisplayState = Enum("DisplayState", ["STARTUP", "TEXT", "STATUS", "SLEEP"])
+DisplayState = Enum("DisplayState", ["STARTUP", "TEXT", "STATUS", "SLEEP", "WELCOME"])
 
 def local_ip():
   try:
@@ -138,6 +138,33 @@ class SleepScreen(Component):
     self.ip.blit(display)
     self.line.blit(display)
 
+FIRSTSETUP_MARKER = Path("/home/tiny/.before_firstsetup")
+
+class WelcomeScreen(Component):
+  def __init__(self, credentials_path=DEFAULT_CREDENTIALS):
+    super().__init__()
+    self.qr = Image(str(files("tinybox_display").joinpath("docs_qr.png")), (300, 300), y=HEIGHT // 2, anchor=Anchor.MIDDLE_LEFT)
+    self.desc1 = Text("Scan for Docs", "sans", anchor=Anchor.TOP_LEFT, parent=ComponentParent(self.qr, Anchor.TOP_RIGHT))
+    password = read_bmc_password(credentials_path)
+    if password:
+      self.bmc_password = Text(password, "mono", anchor=Anchor.BOTTOM_LEFT, parent=ComponentParent(self.qr, Anchor.BOTTOM_RIGHT))
+    self.bmc_ip = Text(
+      bmc_ip(), "mono", anchor=Anchor.BOTTOM_LEFT,
+      parent=ComponentParent(self.bmc_password if password else self.qr, Anchor.BOTTOM_RIGHT),
+    )
+    if password:
+      self.bmc_ip.parent = ComponentParent(self.bmc_password, Anchor.TOP_LEFT)
+      self.desc2 = Text("BMC IP & Passwd", "sans", anchor=Anchor.BOTTOM_LEFT, parent=ComponentParent(self.bmc_ip, Anchor.TOP_LEFT))
+    else:
+      self.desc2 = Text("BMC IP", "sans", anchor=Anchor.BOTTOM_LEFT, parent=ComponentParent(self.bmc_ip, Anchor.TOP_LEFT))
+
+  def blit(self, display):
+    self.qr.blit(display)
+    self.desc1.blit(display)
+    if password := getattr(self, "bmc_password", None): password.blit(display)
+    self.bmc_ip.blit(display)
+    self.desc2.blit(display)
+
 def display_thread(display_factory, inventory_path, control_queue, stop, credentials_path=DEFAULT_CREDENTIALS):
   display = None
   while display is None and not stop.is_set():
@@ -158,8 +185,12 @@ def display_thread(display_factory, inventory_path, control_queue, stop, credent
 
   def sleep_screen():
     nonlocal state, screen, display_last_active
-    state = DisplayState.SLEEP
-    screen = SleepScreen(credentials_path)
+    if FIRSTSETUP_MARKER.exists():
+      state = DisplayState.WELCOME
+      screen = WelcomeScreen(credentials_path)
+    else:
+      state = DisplayState.SLEEP
+      screen = SleepScreen(credentials_path)
     display_last_active = time.monotonic()
 
   while not stop.is_set():
@@ -187,11 +218,13 @@ def display_thread(display_factory, inventory_path, control_queue, stop, credent
     cpu_utilizations = stats.get_cpu_utilizations()
     gpu_active = any(value is not None and value > 1 for value in gpu_utilizations)
     mean_cpu = sum(cpu_utilizations) / len(cpu_utilizations) if cpu_utilizations else 0
-    if (gpu_active or mean_cpu > 50) and time.monotonic() - start_time > 10 and state != DisplayState.TEXT:
+    if (gpu_active or mean_cpu > 50) and time.monotonic() - start_time > 10 and state not in {DisplayState.TEXT, DisplayState.WELCOME}:
       state = DisplayState.STATUS
       display_last_active = time.monotonic()
+    if state == DisplayState.WELCOME and not FIRSTSETUP_MARKER.exists():
+      sleep_screen()
     display.clear()
-    if state in {DisplayState.STARTUP, DisplayState.TEXT, DisplayState.SLEEP}:
+    if state in {DisplayState.STARTUP, DisplayState.TEXT, DisplayState.SLEEP, DisplayState.WELCOME}:
       screen.blit(display)
     elif state == DisplayState.STATUS:
       if stats.gpu.get_gpu_count() != status_screen.gpu_count:

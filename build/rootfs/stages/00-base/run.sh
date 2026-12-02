@@ -14,9 +14,12 @@ xargs -a "$(dirname "${BASH_SOURCE[0]}")/packages.txt" apt-get install -yq --no-
 
 # add user
 useradd -m -s /bin/bash tiny
+cp -a /etc/skel/. /home/tiny/
+touch /home/tiny/.before_firstsetup
+printf '%s\n' 'if [ -f "$HOME/.before_firstsetup" ]; then tinybox-firstsetup; fi' >> /home/tiny/.profile
 echo 'tiny:tiny' | chpasswd
 usermod -aG sudo,adm,audio,cdrom,dialout,floppy,plugdev,video,render tiny
-chown -R tiny:tiny /home/tiny/.ssh
+chown -R tiny:tiny /home/tiny
 chmod 0700 /home/tiny/.ssh
 chmod 0600 /home/tiny/.ssh/authorized_keys
 

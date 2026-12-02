@@ -1,7 +1,8 @@
 [Unit]
-Description=tinybox stateless provisioning
+Description=tinybox provisioning
 Requires=tinybox-hardware.service
-After=tinybox-hardware.service
+Wants=tinybox-display.service
+After=tinybox-hardware.service tinybox-display.service
 Before=multi-user.target
 
 [Service]

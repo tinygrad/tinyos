@@ -37,6 +37,8 @@ def update(repository=DEFAULT_REPOSITORY, branch=DEFAULT_BRANCH, commit=None, ru
     raise UpdateError(f"invalid commit: {commit}")
   source = f"git+{repository}@{commit}#subdirectory={SUBDIRECTORY}"
   print(f"Updating tinyos-runtime to {commit}")
+  os.environ.setdefault("UV_TOOL_DIR", "/usr/local/share/uv/tools")
+  os.environ.setdefault("UV_PYTHON_INSTALL_DIR", "/usr/local/share/uv/python")
   run(["uv", "tool", "install", "--reinstall", source], runner, timeout=600)
   setup_command = setup_command or str(Path(sys.executable).with_name("tinyos-runtime-setup"))
   run([setup_command], runner, timeout=60)
