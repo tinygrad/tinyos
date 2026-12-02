@@ -42,7 +42,7 @@ class Display:
   def _connect(self):
     # auto detect com port
     for port in comports():
-      if port.serial_number == "20080411":
+      if port.vid == 0x1d6b and port.pid == 0x0106:
         logging.info(f"Found display at {port.device}")
         break
     else:

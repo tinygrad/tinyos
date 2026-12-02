@@ -228,9 +228,7 @@ def detect_display(command):
   output = command(["lsusb", "-v", "-d", "1d6b:0106"])
   if not output:
     return "none", False, "observed"
-  if re.search(r"iSerial\s+20080411\b", output):
-    return "known", True, "observed"
-  return "unsupported", None, "observed"
+  return "known", True, "observed"
 
 def detect(procfs, factory_path, database, command=command_output, board_file=None):
   factory, warnings = load_factory(factory_path)

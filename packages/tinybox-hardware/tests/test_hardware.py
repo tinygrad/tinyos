@@ -102,11 +102,12 @@ class Fixture:
     self.assertTrue(inventory["policy"]["has_display"])
     self.assertIn("TINYBOX_HAS_DISPLAY=1\n", hardware.render_env(inventory))
 
-  def test_wrong_turing_serial_is_unsupported(self):
+  def test_turing_display_accepts_non_legacy_serial(self):
     self.fixture.lsusb_output = "idVendor 1d6b\nidProduct 0106\niSerial OTHER\n"
     inventory = self.fixture.detect()
-    self.assertEqual(inventory["status"]["display"], "unsupported")
-    self.assertIn("TINYBOX_HAS_DISPLAY=unsupported\n", hardware.render_env(inventory))
+    self.assertEqual(inventory["status"]["display"], "known")
+    self.assertTrue(inventory["policy"]["has_display"])
+    self.assertIn("TINYBOX_HAS_DISPLAY=1\n", hardware.render_env(inventory))
 
   def test_no_turing_display_is_absent(self):
     inventory = self.fixture.detect()
