@@ -1,4 +1,5 @@
 import subprocess
+import os
 import unittest
 from unittest import mock
 
@@ -24,6 +25,12 @@ class UpdateTests(unittest.TestCase):
       mock.call(["uv", "tool", "install", "--reinstall", f"git+repo@{COMMIT}#subdirectory=packages/tinyos-runtime"], check=True, timeout=600),
       mock.call(["setup"], check=True, timeout=60),
     ])
+  def test_update_uses_shared_paths(self):
+    with mock.patch.dict(os.environ, {}, clear=True):
+      update("repo", "v2", COMMIT, mock.Mock(), "setup")
+      self.assertEqual(os.environ["UV_TOOL_DIR"], "/usr/local/share/uv/tools")
+      self.assertEqual(os.environ["UV_TOOL_BIN_DIR"], "/usr/local/bin")
+      self.assertEqual(os.environ["UV_PYTHON_INSTALL_DIR"], "/usr/local/share/uv/python")
 
   def test_empty_remote_response_does_not_run_uv(self):
     result = subprocess.CompletedProcess([], 0, "", "")
