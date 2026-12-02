@@ -1,0 +1,10 @@
+.git
+.crush
+old
+result
+outputs
+setup
+**/__pycache__
+**/*.pyc
+**/.venv/
+**/dist/

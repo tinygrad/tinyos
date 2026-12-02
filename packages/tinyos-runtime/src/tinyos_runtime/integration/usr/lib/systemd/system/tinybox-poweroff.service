@@ -1,0 +1,12 @@
+[Unit]
+Description=tinybox poweroff display notification
+DefaultDependencies=no
+Before=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=-@RUNTIME_BIN@/tinybox-display text "Shutting Down..."
+ExecStart=/bin/sleep 1
+
+[Install]
+WantedBy=shutdown.target

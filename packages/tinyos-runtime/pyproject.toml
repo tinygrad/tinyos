@@ -1,0 +1,40 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tinyos-runtime"
+version = "0.1.0"
+description = "tinyos maintained application runtime and system integration"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "tinybox-button",
+  "tinybox-display",
+  "tinybox-hardware",
+  "tinybox-provision",
+]
+
+[project.scripts]
+tinyos-runtime-setup = "tinyos_runtime.setup:main"
+tinybox-button = "tinybox_button.button:main"
+tinybox-display = "tinybox_display.cli:main"
+tinybox-hardware = "tinybox_hardware.hardware:main"
+tinybox-provision = "tinybox_provision.cli:main"
+
+[tool.uv.sources]
+tinybox-button = { path = "../tinybox-button" }
+tinybox-display = { path = "../tinybox-display" }
+tinybox-hardware = { path = "../tinybox-hardware" }
+tinybox-provision = { path = "../tinybox-provision" }
+tinyturing = { path = "../tinyturing" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tinyos_runtime"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "src/tinyos_runtime",
+  "tests",
+  "README.md",
+]

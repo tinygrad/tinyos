@@ -1,0 +1,2 @@
+LABEL=writable / ext4 defaults,x-systemd.growfs 0 1
+LABEL=SYSTEM-BOOT /boot/efi vfat defaults 0 2

@@ -1,0 +1,2 @@
+class ProvisionError(RuntimeError):
+  pass

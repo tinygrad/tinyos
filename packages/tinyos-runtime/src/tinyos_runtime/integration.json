@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "packages": [
+    "tinyos-runtime",
+    "tinybox-button",
+    "tinybox-display",
+    "tinybox-hardware",
+    "tinybox-provision",
+    "tinyturing"
+  ],
+  "units": [
+    "tinybox-hardware.service",
+    "tinybox-display.service",
+    "tinybox-button.service",
+    "tinybox-provision.service",
+    "tinybox-poweroff.service",
+    "tinybox-reboot.service"
+  ],
+  "restart_units": [
+    "tinybox-hardware.service",
+    "tinybox-display.service",
+    "tinybox-button.service"
+  ]
+}

@@ -1,0 +1,26 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tinyturing"
+version = "0.1.0"
+description = "Driver and rendering components for the 5-inch Turing Smart Screen"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "numba",
+  "numpy",
+  "pillow",
+  "pyserial",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tinyturing"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "src/tinyturing",
+  "tests",
+  "README.md",
+]

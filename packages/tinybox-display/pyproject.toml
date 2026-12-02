@@ -1,0 +1,30 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tinybox-display"
+version = "0.1.0"
+description = "tinybox display service and control client"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "psutil",
+  "tinyturing",
+]
+
+[project.scripts]
+tinybox-display = "tinybox_display.cli:main"
+
+[tool.uv.sources]
+tinyturing = { path = "../tinyturing" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tinybox_display"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "src/tinybox_display",
+  "tests",
+  "README.md",
+]

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "tinybox-button"
+version = "0.1.0"
+description = "tinybox power button service"
+readme = "README.md"
+requires-python = ">=3.14,<3.15"
+dependencies = [
+  "evdev",
+  "tinybox-display",
+]
+
+[project.scripts]
+tinybox-button = "tinybox_button.button:main"
+
+[tool.uv.sources]
+tinybox-display = { path = "../tinybox-display" }
+tinyturing = { path = "../tinyturing" }
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/tinybox_button"]
+
+[tool.hatch.build.targets.sdist]
+include = [
+  "src/tinybox_button",
+  "tests",
+  "README.md",
+]

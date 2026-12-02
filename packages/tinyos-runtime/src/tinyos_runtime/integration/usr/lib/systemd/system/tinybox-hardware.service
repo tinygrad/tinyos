@@ -1,0 +1,13 @@
+[Unit]
+Description=tinybox hardware inventory and runtime policy
+Wants=systemd-udev-settle.service
+After=systemd-udev-settle.service
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=@RUNTIME_BIN@/tinybox-hardware
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

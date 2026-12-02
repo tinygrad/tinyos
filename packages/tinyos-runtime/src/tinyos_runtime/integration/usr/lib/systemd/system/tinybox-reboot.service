@@ -1,0 +1,12 @@
+[Unit]
+Description=tinybox reboot display notification
+DefaultDependencies=no
+Before=reboot.target
+
+[Service]
+Type=oneshot
+ExecStart=-@RUNTIME_BIN@/tinybox-display text "Rebooting..."
+ExecStart=/bin/sleep 1
+
+[Install]
+WantedBy=reboot.target

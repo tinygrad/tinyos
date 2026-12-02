@@ -1,0 +1,12 @@
+[Unit]
+Description=tinybox stateless provisioning
+Requires=tinybox-hardware.service
+After=tinybox-hardware.service
+Before=multi-user.target
+
+[Service]
+Type=oneshot
+ExecStart=@RUNTIME_BIN@/tinybox-provision
+
+[Install]
+WantedBy=multi-user.target

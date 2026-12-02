@@ -1,0 +1,2 @@
+Acquire::Retries "8";
+DPkg::Use-Pty "0";

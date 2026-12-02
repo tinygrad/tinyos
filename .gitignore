@@ -1,6 +1,6 @@
-tinyos.yaml
-build/tinybox-release
-build/venv/
+build/downloads/
 result/
 outputs/
 __pycache__/
+.venv/
+dist/

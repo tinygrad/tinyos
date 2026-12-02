@@ -1,0 +1,67 @@
+# syntax=docker/dockerfile:1
+# check=error=true
+
+FROM ghcr.io/astral-sh/uv:0.13.5 AS uv
+FROM scratch AS ubuntu-base
+ARG UBUNTU_BASE_IMAGE
+ADD ${UBUNTU_BASE_IMAGE} /
+
+ENV DEBIAN_FRONTEND=noninteractive
+COPY build/rootfs/run-stage.sh /tmp/tinyos/run-stage.sh
+COPY build/rootfs/stages/00-base/ /tmp/tinyos/stages/00-base/
+ARG APT_REFRESH=0
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    echo "APT baseline refresh: ${APT_REFRESH}" && \
+    bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/00-base
+
+FROM ubuntu-base AS nix-userspace
+ARG APT_REFRESH=0
+COPY build/rootfs/stages/05-nix/ /tmp/tinyos/stages/05-nix/
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    echo "Nix baseline refresh: ${APT_REFRESH}" && \
+    bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/05-nix
+
+FROM nix-userspace AS rocm-userspace
+ARG APT_REFRESH=0
+COPY build/rootfs/stages/10-rocm/ /tmp/tinyos/stages/10-rocm/
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    echo "ROCm baseline refresh: ${APT_REFRESH}" && \
+    bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/10-rocm
+
+FROM rocm-userspace AS cuda-userspace
+ARG APT_REFRESH=0
+COPY build/rootfs/stages/20-cuda/ /tmp/tinyos/stages/20-cuda/
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    echo "CUDA baseline refresh: ${APT_REFRESH}" && \
+    bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/20-cuda
+
+FROM cuda-userspace AS tinyos-runtime
+COPY --from=uv /uv /uvx /usr/local/bin/
+ARG TINYOS_RUNTIME_SOURCE=local
+ARG TINYOS_GIT_REPOSITORY
+ARG TINYOS_GIT_BRANCH=v2
+ARG TINYOS_GIT_COMMIT=unknown
+ARG TINYOS_PYTHON_VERSION=3.14.9
+COPY build/rootfs/uv.toml /root/.config/uv/uv.toml
+COPY build/rootfs/stages/30-runtime/ /tmp/tinyos/stages/30-runtime/
+COPY packages/ /opt/tinyos-local/packages/
+RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
+    echo "Runtime source commit: ${TINYOS_GIT_COMMIT}" && \
+    bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/30-runtime
+
+WORKDIR /
+
+FROM tinyos-runtime AS tinyos-rootfs
+ARG GIT_HASH=unknown
+ARG UBUNTU_BASE_VERSION=unknown
+ARG IMAGE_VERSION=0.3.0
+COPY build/rootfs/stages/50-finalize/ /tmp/tinyos/stages/50-finalize/
+RUN GIT_HASH="${GIT_HASH}" UBUNTU_BASE_VERSION="${UBUNTU_BASE_VERSION}" \
+    IMAGE_VERSION="${IMAGE_VERSION}" bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/50-finalize
+
+FROM scratch AS tinyos-export
+COPY --from=tinyos-rootfs / /

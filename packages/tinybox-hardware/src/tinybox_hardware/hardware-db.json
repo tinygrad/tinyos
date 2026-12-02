@@ -1,0 +1,28 @@
+{
+  "version": 1,
+  "motherboards": {
+    "GENOAD24QM32-2L2T/BCM": {
+      "platform": "g5"
+    }
+  },
+  "products": {},
+  "platforms": {
+    "g4": {
+      "has_display": true
+    },
+    "g5": {
+      "has_display": true
+    }
+  },
+  "gpus": {
+    "1002:7550": {
+      "model": "9070xt",
+      "stack": "rocm"
+    },
+    "1002:7551": {
+      "model": "r9700",
+      "stack": "rocm"
+    }
+  },
+  "ocp_nics": {}
+}

@@ -1,0 +1,8 @@
+UBUNTU_BASE_VERSION=24.04.5
+UBUNTU_BASE_FILE=ubuntu-base-24.04.5-base-amd64.tar.gz
+UBUNTU_BASE_URL=https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz
+UBUNTU_BASE_SHA256=e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86
+
+TINYOS_GIT_REPOSITORY="${TINYOS_GIT_REPOSITORY:-https://github.com/tinygrad/tinyos.git}"
+TINYOS_GIT_BRANCH="${TINYOS_GIT_BRANCH:-v2}"
+TINYOS_PYTHON_VERSION="${TINYOS_PYTHON_VERSION:-3.14.9}"
