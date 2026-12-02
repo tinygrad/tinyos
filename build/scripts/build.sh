@@ -4,7 +4,7 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 # shellcheck source=build/build.lock
 source "$ROOT/build/build.lock"
-TINYOS_RUNTIME_SOURCE="${TINYOS_RUNTIME_SOURCE:-local}"
+TINYOS_RUNTIME_SOURCE="${TINYOS_RUNTIME_SOURCE:-git}"
 BASE_PATH="build/downloads/$UBUNTU_BASE_FILE"
 RESULT="$ROOT/result"
 PACKAGER_IMAGE=tinyos-image-builder

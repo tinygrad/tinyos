@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "tinybox-button"
 version = "0.1.0"
 description = "tinybox power button service"
-readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
   "evdev",
@@ -27,5 +26,4 @@ packages = ["src/tinybox_button"]
 include = [
   "src/tinybox_button",
   "tests",
-  "README.md",
 ]

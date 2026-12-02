@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 # check=error=true
+ARG TINYOS_RUNTIME_SOURCE=git
 
 FROM ghcr.io/astral-sh/uv:0.13.5 AS uv
 FROM scratch AS ubuntu-base
@@ -39,16 +40,20 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     echo "CUDA baseline refresh: ${APT_REFRESH}" && \
     bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/20-cuda
 
-FROM cuda-userspace AS tinyos-runtime
+FROM cuda-userspace AS runtime-local
+COPY packages/ /opt/tinyos-local/packages/
+
+FROM cuda-userspace AS runtime-git
+
+FROM runtime-${TINYOS_RUNTIME_SOURCE} AS tinyos-runtime
 COPY --from=uv /uv /uvx /usr/local/bin/
-ARG TINYOS_RUNTIME_SOURCE=local
+ARG TINYOS_RUNTIME_SOURCE=git
 ARG TINYOS_GIT_REPOSITORY
 ARG TINYOS_GIT_BRANCH=v2
 ARG TINYOS_GIT_COMMIT=unknown
 ARG TINYOS_PYTHON_VERSION=3.14.9
 COPY build/rootfs/uv.toml /root/.config/uv/uv.toml
 COPY build/rootfs/stages/30-runtime/ /tmp/tinyos/stages/30-runtime/
-COPY packages/ /opt/tinyos-local/packages/
 RUN --mount=type=cache,target=/root/.cache/uv,sharing=locked \
     echo "Runtime source commit: ${TINYOS_GIT_COMMIT}" && \
     bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/30-runtime

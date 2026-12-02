@@ -9,7 +9,11 @@ case "$TINYOS_RUNTIME_SOURCE" in
     runtime_source=/opt/tinyos-local/packages/tinyos-runtime
     ;;
   git)
-    runtime_source="git+${TINYOS_GIT_REPOSITORY}?branch=${TINYOS_GIT_BRANCH}#subdirectory=packages/tinyos-runtime"
+    if [[ -z "$TINYOS_GIT_COMMIT" || "$TINYOS_GIT_COMMIT" == "unknown" ]]; then
+      echo "TINYOS_GIT_COMMIT must be an exact commit for Git-source builds" >&2
+      exit 2
+    fi
+    runtime_source="git+${TINYOS_GIT_REPOSITORY}@${TINYOS_GIT_COMMIT}#subdirectory=packages/tinyos-runtime"
     ;;
   *)
     echo "TINYOS_RUNTIME_SOURCE must be local or git" >&2
@@ -23,4 +27,5 @@ tinybox-hardware --help > /dev/null
 tinybox-display --help > /dev/null
 tinybox-button --help > /dev/null
 tinybox-provision --help > /dev/null
+tinyos-runtime-update --help > /dev/null
 SYSTEMD_OFFLINE=1 tinyos-runtime-setup

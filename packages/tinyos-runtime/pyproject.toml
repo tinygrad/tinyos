@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "tinyos-runtime"
 version = "0.1.0"
 description = "tinyos maintained application runtime and system integration"
-readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = [
   "tinybox-button",
@@ -17,6 +16,7 @@ dependencies = [
 
 [project.scripts]
 tinyos-runtime-setup = "tinyos_runtime.setup:main"
+tinyos-runtime-update = "tinyos_runtime.update:main"
 tinybox-button = "tinybox_button.button:main"
 tinybox-display = "tinybox_display.cli:main"
 tinybox-hardware = "tinybox_hardware.hardware:main"
@@ -36,5 +36,4 @@ packages = ["src/tinyos_runtime"]
 include = [
   "src/tinyos_runtime",
   "tests",
-  "README.md",
 ]

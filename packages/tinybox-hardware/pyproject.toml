@@ -6,7 +6,6 @@ build-backend = "hatchling.build"
 name = "tinybox-hardware"
 version = "0.1.0"
 description = "Offline tinybox hardware inventory and derived runtime policy"
-readme = "README.md"
 requires-python = ">=3.14,<3.15"
 dependencies = []
 
@@ -20,5 +19,4 @@ packages = ["src/tinybox_hardware"]
 include = [
   "src/tinybox_hardware",
   "tests",
-  "README.md",
 ]
