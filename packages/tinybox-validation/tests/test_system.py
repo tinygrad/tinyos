@@ -7,7 +7,7 @@ from unittest import mock
 
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.system import (
-  _apply_memory_pattern, check_cpu_batch, validate_cpu, validate_drives,
+  _apply_memory_pattern, check_cpu_batch, validate_cpu, validate_drives, validate_disks, validate_raid,
   validate_memory, validate_pcie, _derived_pcie_expectations,
 )
 
@@ -91,6 +91,36 @@ class DriveTests(unittest.TestCase):
     result = validate_drives({"policy": {"raid_profile": "none"}}, runner=runner)
     self.assertEqual(result["status"], "not-applicable")
     runner.assert_not_called()
+  def test_raw_16x1_disks_are_checked_without_mdadm(self):
+    value = {
+      "storage": {
+        "status": "known", "configuration_status": "known", "data_drive_count": 16,
+        "devices": [{"name": f"nvme{i}n1", "role": "data"} for i in range(16)],
+      },
+      "policy": {"raid_profile": "16x1"},
+    }
+    runner = FakeRunner()
+    result = validate_disks(value, runner=runner, read_bytes=4 * 4096, block_size=4096, random_reads=2)
+    self.assertEqual(result["status"], "pass")
+    self.assertEqual(len(result["details"]["reads"]), 16)
+    self.assertFalse(any(call[0] == "mdadm" for call in runner.calls))
+    self.assertEqual(len([call for call in runner.calls if call[0] == "nvme"]), 16)
+    self.assertEqual(len([call for call in runner.calls if call[0] == "dd"]), 48)
+
+  def test_raid_component_checks_array_and_reads_only_md0(self):
+    runner = FakeRunner()
+    result = validate_raid(drive_inventory(), runner=runner, read_bytes=4 * 4096, block_size=4096, random_reads=2)
+    self.assertEqual(result["status"], "pass")
+    self.assertEqual(list(result["details"]["reads"]), ["/dev/md0"])
+    self.assertEqual(len([call for call in runner.calls if call[0] == "dd"]), 3)
+
+  def test_16x1_raid_component_is_not_applicable_without_commands(self):
+    value = {"policy": {"raid_profile": "16x1"}, "storage": {"status": "known", "configuration_status": "known", "data_drive_count": 16, "devices": [{"name": f"nvme{i}n1", "role": "data"} for i in range(16)]}}
+    runner = FakeRunner()
+    result = validate_raid(value, runner=runner)
+    self.assertEqual(result["status"], "not-applicable")
+    self.assertEqual(runner.calls, [])
+
 
   def test_array_and_every_member_get_direct_sequential_and_random_reads(self):
     runner = FakeRunner()

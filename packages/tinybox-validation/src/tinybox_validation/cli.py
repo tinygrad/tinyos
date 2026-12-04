@@ -67,7 +67,7 @@ def main(argv=None):
       report = run_sustained_validation(inventory, duration=args.duration, interval=args.interval, progress=human_progress)
     else:
       selected = COMPONENTS if args.component == "quick" else (args.component,)
-      inventory = load_json(args.inventory, "hardware inventory") if args.component in {"quick", "drives", "gpus", "pcie"} else None
+      inventory = load_json(args.inventory, "hardware inventory") if args.component in {"quick", "disks", "raid", "gpus", "pcie"} else None
       report = run_quick_validation(inventory, selected=selected, require_platform=args.component == "quick", progress=human_progress)
   except Exception as error:
     stage = "validation" if args.component == "all" else ("sustained-stress" if args.component == "stress" else "quick-validation")

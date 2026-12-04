@@ -16,7 +16,8 @@ class QuickTests(unittest.TestCase):
     self.checks = {name: mock.Mock(return_value=passed(component=name)) for name in COMPONENTS}
 
   def test_all_components_run_in_order(self):
-    self.checks["drives"].return_value = not_applicable("no RAID")
+    self.checks["disks"].return_value = not_applicable("no data disks")
+    self.checks["raid"].return_value = not_applicable("no RAID")
     self.checks["gpus"].return_value = not_applicable("no GPUs")
     report = run_quick_validation(self.inventory, {}, checks=self.checks)
     self.assertEqual(report["status"], "pass")
@@ -31,7 +32,7 @@ class QuickTests(unittest.TestCase):
     self.assertEqual(report["status"], "fail")
     self.assertEqual(tuple(report["components"]), ("cpu", "memory"))
     self.assertEqual(report["components"]["memory"]["reason"], "checksum mismatch")
-    for name in ("drives", "gpus", "pcie"):
+    for name in ("disks", "raid", "gpus", "pcie"):
       self.checks[name].assert_not_called()
 
   def test_unknown_platform_fails_before_workloads(self):
@@ -57,7 +58,7 @@ class QuickTests(unittest.TestCase):
     with tempfile.TemporaryDirectory() as temporary:
       root = Path(temporary)
       with mock.patch("builtins.print"):
-        result = main(["drives", "--inventory", str(root / "missing"), "--report", str(root / "report.json")])
+        result = main(["disks", "--inventory", str(root / "missing"), "--report", str(root / "report.json")])
       report = json.loads((root / "report.json").read_text())
     self.assertEqual(result, 1)
     self.assertEqual(report["status"], "fail")

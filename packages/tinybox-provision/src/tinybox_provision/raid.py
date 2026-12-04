@@ -12,6 +12,7 @@ PROFILES = {
   "4x4": (4, 4000),
   "16x1": (16, 1000),
 }
+RAW_PROFILES = {"16x1"}
 LSBLK_ARGUMENTS = [
   "lsblk", "-J", "-b", "-o",
   "NAME,PATH,PKNAME,TYPE,SIZE,FSTYPE,UUID,MOUNTPOINTS,MODEL,SERIAL",
@@ -115,6 +116,10 @@ def plan_raid(inventory, blockdevices):
   disks = validate_disk_identities(inventory["storage"], devices, entries)
   names = [device["name"] for device in devices]
   arrays = [entry for entry in entries if is_array(entry)]
+  if profile in RAW_PROFILES:
+    if arrays:
+      raise ProvisionError("raw disk configuration must not contain RAID arrays")
+    return RaidPlan("raw", profile, names)
   if arrays:
     matches = [entry for entry in arrays if {child.get("name") for child in entry.get("children") or []} == set(names)]
     if len(arrays) != 1 or len(matches) != 1:
@@ -177,7 +182,7 @@ def ensure_mount(plan, runner, fstab_path, mountpoint_path):
   command(runner, ["chown", "tiny:tiny", str(mountpoint_path)])
 
 def mount_is_configured(plan, fstab_path, mountpoint_path):
-  if plan.action == "none": return True
+  if plan.action in {"none", "raw"}: return True
   if plan.action != "configure" or str(mountpoint_path) not in (plan.mountpoints or []):
     return False
   expected = [f"UUID={plan.uuid}", str(mountpoint_path), "ext4", "defaults,nofail", "0", "0"]
@@ -196,6 +201,7 @@ def mount_is_configured(plan, fstab_path, mountpoint_path):
 
 def execute_raid(plan, inventory, runner, fstab_path="/etc/fstab", mountpoint_path="/raid"):
   if plan.action == "none": return "not required"
+  if plan.action == "raw": return "raw disks"
   created = plan.action == "create"
   if created:
     paths = [f"/dev/{name}" for name in plan.devices]

@@ -112,6 +112,21 @@ class RaidTests(unittest.TestCase):
     with self.assertRaisesRegex(ProvisionError, "disagrees"):
       plan_raid(value, blank_entries(value))
 
+  def test_16x1_uses_raw_disks_without_mdadm_or_mount(self):
+    value = inventory("16x1")
+    plan = plan_raid(value, blank_entries(value))
+    self.assertEqual(plan.action, "raw")
+    runner = FakeRunner()
+    self.assertEqual(execute_raid(plan, value, runner, self.fstab, self.mountpoint), "raw disks")
+    self.assertEqual(runner.calls, [])
+    self.assertFalse(self.fstab.exists())
+    self.assertFalse(self.mountpoint.exists())
+
+  def test_16x1_rejects_existing_array(self):
+    value = inventory("16x1")
+    with self.assertRaisesRegex(ProvisionError, "must not contain RAID arrays"):
+      plan_raid(value, array_entries(value))
+
   def test_no_raid_configuration_is_a_noop(self):
     value = inventory("none")
     self.assertEqual(plan_raid(value, []).action, "none")

@@ -12,6 +12,7 @@ from pathlib import Path
 from tinybox_validation.errors import ValidationError
 
 PROFILES = {"4x1": 4, "4x4": 4, "16x1": 16}
+RAW_PROFILES = {"16x1"}
 KERNEL_ERROR = re.compile(r"(?:\bI/O error\b|\bbuffer I/O error\b|\bblk_update_request\b|\bnvme\b.*\b(?:error|failed|failure)\b)", re.IGNORECASE)
 AER_FILES = ("aer_dev_correctable", "aer_dev_uncorrectable", "aer_dev_fatal", "aer_dev_nonfatal")
 
@@ -181,6 +182,68 @@ def _read_only_checks(runner, path, read_bytes, block_size, random_reads):
     ], timeout=120)
   return {"sequential_bytes": sequential * block_size, "random_reads": random_reads, "block_size": block_size}
 
+def _data_members(inventory):
+  profile = inventory.get("policy", {}).get("raid_profile")
+  if profile == "none":
+    return profile, []
+  if profile not in PROFILES:
+    raise ValidationError(f"storage profile cannot be validated: {profile}")
+  storage = inventory.get("storage", {})
+  if storage.get("status") != "known" or storage.get("configuration_status") != "known":
+    raise ValidationError("storage inventory is incomplete or unsupported")
+  devices = sorted((device for device in storage.get("devices", []) if device.get("role") == "data"), key=lambda device: device.get("name", ""))
+  if storage.get("data_drive_count") != PROFILES[profile] or len(devices) != PROFILES[profile]:
+    raise ValidationError(f"expected {PROFILES[profile]} data drives for {profile}")
+  if any(not device.get("name") for device in devices) or len({device["name"] for device in devices}) != len(devices):
+    raise ValidationError("data drive names are missing or ambiguous")
+  return profile, [f"/dev/{device['name']}" for device in devices]
+
+
+def validate_disks(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
+  profile, members = _data_members(inventory)
+  if not members:
+    return not_applicable("no data disks are configured")
+  for path in members:
+    try:
+      smart = json.loads(command(runner, ["nvme", "smart-log", "--output-format=json", path], timeout=30))
+      warning = smart["critical_warning"]
+      warning = int(warning, 0) if isinstance(warning, str) else int(warning)
+    except (ValueError, KeyError, TypeError) as error:
+      raise ValidationError(f"invalid NVMe SMART data for {path}") from error
+    if warning != 0:
+      raise ValidationError(f"NVMe critical warning is nonzero for {path}: {warning}")
+  _check_kernel_errors(runner)
+  reads = {path: _read_only_checks(runner, path, read_bytes, block_size, random_reads) for path in members}
+  _check_kernel_errors(runner)
+  return passed(members=members, reads=reads, kernel_io_errors=0)
+
+
+def validate_raid(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
+  profile, members = _data_members(inventory)
+  if profile in RAW_PROFILES:
+    return not_applicable("raw disk configuration; no mdadm array")
+  if not members:
+    return not_applicable("no RAID array is configured")
+  detail = command(runner, ["mdadm", "--detail", "/dev/md0"])
+  state = _detail_value(detail, "State").lower()
+  if "degraded" in state or not any(value in state for value in ("clean", "active")):
+    raise ValidationError(f"RAID array is unhealthy: {state}")
+  for name, expected in (("Active Devices", len(members)), ("Working Devices", len(members)), ("Failed Devices", 0)):
+    try:
+      actual = int(_detail_value(detail, name))
+    except ValueError as error:
+      raise ValidationError(f"invalid mdadm {name} value") from error
+    if actual != expected:
+      raise ValidationError(f"RAID {name.lower()} is {actual}, expected {expected}")
+  detail_tokens = set(detail.split())
+  missing = [path for path in members if path not in detail_tokens]
+  if missing:
+    raise ValidationError(f"RAID members are missing: {', '.join(missing)}")
+  _check_kernel_errors(runner)
+  reads = {"/dev/md0": _read_only_checks(runner, "/dev/md0", read_bytes, block_size, random_reads)}
+  _check_kernel_errors(runner)
+  return passed(array="/dev/md0", members=members, reads=reads, kernel_io_errors=0)
+
 def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
   profile = inventory.get("policy", {}).get("raid_profile")
   if profile == "none":
@@ -196,6 +259,8 @@ def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 102
   if any(not device.get("name") for device in devices) or len({device["name"] for device in devices}) != len(devices):
     raise ValidationError("RAID member names are missing or ambiguous")
   members = [f"/dev/{device['name']}" for device in devices]
+  if profile in RAW_PROFILES:
+    return validate_disks(inventory, runner, read_bytes, block_size, random_reads)
   detail = command(runner, ["mdadm", "--detail", "/dev/md0"])
   state = _detail_value(detail, "State").lower()
   if "degraded" in state or not any(value in state for value in ("clean", "active")):

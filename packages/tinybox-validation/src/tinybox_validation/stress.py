@@ -12,7 +12,7 @@ from tinybox_validation.errors import ValidationError
 from tinybox_validation.gpu import validate_gpus
 from tinybox_validation.monitor import observe_hwmon
 from tinybox_validation.quick import timestamp
-from tinybox_validation.system import _aer_counters, _check_kernel_errors, validate_cpu, validate_drives, validate_memory
+from tinybox_validation.system import _aer_counters, _check_kernel_errors, validate_cpu, validate_disks, validate_raid, validate_memory
 from tinybox_validation.progress import emit
 
 DEFAULT_DURATION = 2 * 60 * 60
@@ -22,7 +22,7 @@ ROUND_TIMEOUT = 300
 MONITOR_TIMEOUT = 30
 SUPERVISOR_TICK = 0.05
 MAX_SAMPLES = 1024
-COMPONENTS = ("cpu", "memory", "drives", "gpus")
+COMPONENTS = ("cpu", "memory", "disks", "raid", "gpus")
 
 class StressInterrupted(RuntimeError):
   pass
@@ -210,7 +210,8 @@ def run_sustained_validation(
   checks = checks or {
     "cpu": partial(validate_cpu, seconds=min(60, max(1, int(interval)))),
     "memory": validate_memory,
-    "drives": partial(validate_drives, inventory),
+    "disks": partial(validate_disks, inventory),
+    "raid": partial(validate_raid, inventory),
     "gpus": partial(validate_gpus, inventory),
   }
   if set(checks) != set(COMPONENTS):

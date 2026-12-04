@@ -106,11 +106,11 @@ class StressTests(unittest.TestCase):
     self.assertIn("ended_at", report)
 
   def test_not_applicable_components_do_not_spin(self):
-    for name in ("drives", "gpus"):
+    for name in ("disks", "raid", "gpus"):
       self.checks[name] = Check(name, result=not_applicable("not installed"), delay=0)
     report = self.run_stress()
     self.assertEqual(report["status"], "pass")
-    for name in ("drives", "gpus"):
+    for name in ("disks", "raid", "gpus"):
       self.assertEqual(report["components"][name]["status"], "not-applicable")
       self.assertEqual(report["components"][name]["rounds"], 0)
 
