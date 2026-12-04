@@ -13,6 +13,7 @@ from tinybox_validation.gpu import validate_gpus
 from tinybox_validation.monitor import observe_hwmon
 from tinybox_validation.quick import timestamp
 from tinybox_validation.system import _aer_counters, _check_kernel_errors, validate_cpu, validate_drives, validate_memory
+from tinybox_validation.progress import emit
 
 DEFAULT_DURATION = 2 * 60 * 60
 DEFAULT_INTERVAL = 60
@@ -23,16 +24,13 @@ SUPERVISOR_TICK = 0.05
 MAX_SAMPLES = 1024
 COMPONENTS = ("cpu", "memory", "drives", "gpus")
 
-
 class StressInterrupted(RuntimeError):
   pass
-
 
 def observe_system():
   observation = observe_hwmon()
   _check_kernel_errors(subprocess.run)
   return observation
-
 
 def new_stress_report():
   return {
@@ -44,12 +42,10 @@ def new_stress_report():
     "monitoring": {"samples": [], "observation_count": 0, "samples_truncated": False},
   }
 
-
 def _duration(value, name, maximum):
   if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 < value <= maximum:
     raise ValidationError(f"{name} must be between 0 and {maximum} seconds")
   return value
-
 
 def _watch_parent(parent_pid):
   while os.getppid() == parent_pid:
@@ -59,11 +55,9 @@ def _watch_parent(parent_pid):
   except ProcessLookupError:
     pass
 
-
 def _start_child(parent_pid):
   os.setsid()
   threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True).start()
-
 
 def _component_process(name, check, stop, state, results, parent_pid):
   _start_child(parent_pid)
@@ -100,7 +94,6 @@ def _component_process(name, check, stop, state, results, parent_pid):
     result["last"] = last
   results.put((name, result))
 
-
 def _monitor_process(monitor, aer, parent_pid, channel):
   _start_child(parent_pid)
   try:
@@ -112,7 +105,6 @@ def _monitor_process(monitor, aer, parent_pid, channel):
   except BaseException as error:
     channel.put((False, error))
 
-
 def _signal_group(process, sig):
   if process.pid is None:
     return
@@ -121,13 +113,11 @@ def _signal_group(process, sig):
   except ProcessLookupError:
     pass
 
-
 def _kill_group(process):
   _signal_group(process, signal.SIGTERM)
   process.join(0.1)
   _signal_group(process, signal.SIGKILL)
   process.join(5)
-
 
 def _call_monitor(context, monitor, aer, parent_pid, timeout):
   channel = context.Queue()
@@ -148,7 +138,6 @@ def _call_monitor(context, monitor, aer, parent_pid, timeout):
     _kill_group(process)
     channel.close()
 
-
 def _collect_results(channel, results):
   while True:
     try:
@@ -156,7 +145,6 @@ def _collect_results(channel, results):
     except queue.Empty:
       return
     results[name] = result
-
 
 def _throttling_issue(baseline, current):
   if not isinstance(current, dict):
@@ -168,7 +156,6 @@ def _throttling_issue(baseline, current):
     if isinstance(value, (int, float)) and value > baseline.get(key, 0):
       return f"counter increased: {key}"
   return None
-
 
 def _signal_handlers():
   previous = {}
@@ -184,7 +171,6 @@ def _signal_handlers():
     return {}
   return previous
 
-
 def run_sustained_validation(
   inventory,
   duration=DEFAULT_DURATION,
@@ -195,6 +181,7 @@ def run_sustained_validation(
   monitor=None,
   aer=None,
   require_platform=True,
+  progress=None,
 ):
   duration = _duration(duration, "stress duration", MAX_DURATION)
   interval = _duration(interval, "monitoring interval", 3600)
@@ -206,11 +193,13 @@ def run_sustained_validation(
   report["requested_seconds"] = duration
   report["monitoring"]["interval_seconds"] = interval
   started = time.monotonic()
+  emit(progress, "start", stage="stress", duration=duration)
 
   def finalize():
     report["monitoring"]["sample_count"] = report["monitoring"]["observation_count"]
     report["elapsed_seconds"] = round(time.monotonic() - started, 3)
     report["ended_at"] = timestamp()
+    emit(progress, "end", stage="stress", status=report["status"], error=report["monitoring"].get("error"))
     return report
 
   if require_platform and inventory.get("status", {}).get("platform") != "known":
@@ -256,6 +245,7 @@ def run_sustained_validation(
     else:
       samples[-1] = value
       report["monitoring"]["samples_truncated"] = True
+    emit(progress, "sample", stage="stress", requested_seconds=duration, elapsed_seconds=value["elapsed_seconds"], temperatures_c=value.get("temperatures_c", {}), fans_rpm=value.get("fans_rpm", {}))
 
   def shutdown():
     stop.set()
@@ -283,6 +273,7 @@ def run_sustained_validation(
       states[name] = {"lock": context.Lock(), "started": context.Value("d", 0.0), "rounds": context.Value("Q", 0)}
       process = context.Process(target=_component_process, args=(name, checks[name], stop, states[name], channel, parent_pid))
       process.start()
+      emit(progress, "component-start", stage="stress", component=name)
       processes[name] = process
 
     while not stop.is_set():
@@ -347,6 +338,7 @@ def run_sustained_validation(
       else:
         results[name] = {"status": "fail", "rounds": rounds, "reason": "component did not return a result"}
     report["components"][name] = results[name]
+    emit(progress, "component-end", stage="stress", component=name, status=results[name]["status"], rounds=results[name].get("rounds"), reason=results[name].get("reason"))
     if results[name]["status"] not in {"pass", "not-applicable"}:
       report["status"] = "fail"
 
@@ -361,4 +353,5 @@ def run_sustained_validation(
       report["monitoring"]["error"] = str(error) or type(error).__name__
   for signum, handler in previous_handlers.items():
     signal.signal(signum, handler)
+
   return finalize()

@@ -80,9 +80,10 @@ test "$(jq -r '.storage.status' /run/tinybox/hardware.json)" = none
 test "$(jq -r '.storage.boot_device' /run/tinybox/hardware.json)" = vda
 test "$(jq -r '.status.display' /run/tinybox/hardware.json)" = none
 jq -c '{{schema_version,status,unknown_fields,unsupported_fields,policy}}' /run/tinybox/hardware.json
-test "$(tinybox-validate stress --report /tmp/stress.json | jq -r .status)" = fail
-test "$(jq -r '.stage' /tmp/stress.json)" = sustained-stress
-test "$(jq -r '.components.inventory.status' /tmp/stress.json)" = fail
+test "$(tinybox-validate --report /tmp/validation.json --quick-report /tmp/quick.json --stress-report /tmp/stress.json | jq -r .status)" = fail
+test "$(jq -r '.stage' /tmp/validation.json)" = validation
+test "$(jq -r '.quick.components.inventory.status' /tmp/validation.json)" = fail
+test "$(jq -r '.stress' /tmp/validation.json)" = null
 test "$(systemctl is-enabled tinybox-provision.service)" = enabled
 test "$(systemctl show tinybox-provision.service --property=ActiveState --value)" = inactive
 test "$(systemctl show tinybox-provision.service --property=Result --value)" = success

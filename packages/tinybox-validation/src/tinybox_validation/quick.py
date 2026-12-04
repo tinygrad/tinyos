@@ -7,6 +7,7 @@ from pathlib import Path
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.gpu import validate_gpus
 from tinybox_validation.system import validate_cpu, validate_drives, validate_memory, validate_pcie
+from tinybox_validation.progress import emit
 
 COMPONENTS = ("cpu", "memory", "drives", "gpus", "pcie")
 
@@ -32,12 +33,14 @@ def load_json(path, description):
   except (OSError, ValueError) as error:
     raise ValidationError(f"cannot read {description}: {error}") from error
 
-def run_quick_validation(inventory=None, expectations=None, checks=None, selected=COMPONENTS, require_platform=True):
+def run_quick_validation(inventory=None, expectations=None, checks=None, selected=COMPONENTS, require_platform=True, progress=None):
+  emit(progress, "start", stage="quick")
   report = new_report()
   if require_platform and inventory.get("status", {}).get("platform") != "known":
     report["status"] = "fail"
     report["components"]["inventory"] = {"status": "fail", "reason": "hardware platform is unknown or unsupported"}
     report["ended_at"] = timestamp()
+    emit(progress, "end", stage="quick", status=report["status"], error=report["components"]["inventory"]["reason"])
     return report
   checks = checks or {
     "cpu": validate_cpu,
@@ -49,13 +52,18 @@ def run_quick_validation(inventory=None, expectations=None, checks=None, selecte
   for name in COMPONENTS:
     if name not in selected:
       continue
+    emit(progress, "component-start", stage="quick", component=name)
     try:
-      report["components"][name] = checks[name]()
+      result = checks[name]()
+      report["components"][name] = result
+      emit(progress, "component-end", stage="quick", component=name, status=result.get("status", "unknown"), reason=result.get("reason"))
     except Exception as error:
       report["status"] = "fail"
       report["components"][name] = {"status": "fail", "reason": str(error) or type(error).__name__}
+      emit(progress, "component-end", stage="quick", component=name, status="fail", reason=report["components"][name]["reason"])
       break
   report["ended_at"] = timestamp()
+  emit(progress, "end", stage="quick", status=report["status"])
   return report
 
 def atomic_json(path, value):

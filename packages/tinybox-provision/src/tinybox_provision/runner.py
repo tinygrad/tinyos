@@ -8,6 +8,7 @@ from tinybox_provision.errors import ProvisionError
 from tinybox_provision.raid import atomic_text, execute_raid, inspect_raid, mount_is_configured
 from tinybox_validation.quick import atomic_json, run_quick_validation
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, run_sustained_validation
+from tinybox_validation.progress import emit, human_progress
 
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
 COMPLETION_MARKER = Path("/var/lib/tinybox/provision-complete")
@@ -65,6 +66,7 @@ def _run_provision(
   sustained_validation=None,
   stress_duration=DEFAULT_DURATION,
   stress_interval=DEFAULT_INTERVAL,
+  validation_progress=human_progress,
 ):
   state_path = Path(state_path)
   if state_path.exists():
@@ -73,18 +75,19 @@ def _run_provision(
   inventory = load_json(inventory_path, "hardware inventory")
   if inventory.get("status", {}).get("platform") != "known":
     return unsupported(inventory)
-
+  # Firmware updates are disabled for now.
   raid_plan = inspect_raid(inventory, runner)
   raid_result = execute_raid(raid_plan, inventory, runner, fstab_path, mountpoint_path)
 
   quick_validation = quick_validation or run_quick_validation
   sustained_validation = sustained_validation or run_sustained_validation
-  quick_report = quick_validation(inventory, None)
+  quick_report = quick_validation(inventory, None, progress=validation_progress)
   require_validation_pass(quick_report, quick_report_path, "quick validation")
-  stress_report = sustained_validation(inventory, duration=stress_duration, interval=stress_interval)
+  stress_report = sustained_validation(inventory, duration=stress_duration, interval=stress_interval, progress=validation_progress)
   require_validation_pass(stress_report, stress_report_path, "sustained stress")
 
   password, created = ensure_credentials(credentials_path)
+  emit(validation_progress, "bmc-start", stage="provisioning")
 
   try:
     bmc_result = apply_credentials(password, user_id, bmc_runner)
@@ -100,6 +103,7 @@ def _run_provision(
 
   atomic_text(state_path, "")
   completion_displayed = notify()
+  emit(validation_progress, "end", stage="provisioning", status="complete")
 
   return {
     "status": "complete",

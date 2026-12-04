@@ -23,6 +23,23 @@ download_base() {
   echo "$UBUNTU_BASE_SHA256  $path" | sha256sum --check
 }
 
+download_verified() {
+  local url="$1" path="$2" expected="$3"
+  if [ -f "$path" ] && echo "$expected  $path" | sha256sum --check --status; then
+    return
+  fi
+  rm -f "$path"
+  echo "Downloading $url"
+  curl --fail --location --continue-at - --retry 8 --retry-all-errors \
+    --output "$path" "$url"
+  echo "$expected  $path" | sha256sum --check
+}
+
+download_firmware() {
+  download_verified "$BMC_FIRMWARE_URL" "$ROOT/build/downloads/$BMC_FIRMWARE_FILE" "$BMC_FIRMWARE_SHA256"
+  download_verified "$BIOS_FIRMWARE_URL" "$ROOT/build/downloads/$BIOS_FIRMWARE_FILE" "$BIOS_FIRMWARE_SHA256"
+}
+
 resolve_source() {
   case "$TINYOS_RUNTIME_SOURCE" in
     local)
@@ -48,6 +65,7 @@ resolve_source() {
 build_rootfs() {
   resolve_source
   download_base
+  download_firmware
   rm -f "$RESULT/rootfs.tar"
   docker buildx build \
     --file "$ROOT/build/rootfs/Dockerfile" \
@@ -60,6 +78,8 @@ build_rootfs() {
     --build-arg "UBUNTU_BASE_VERSION=$UBUNTU_BASE_VERSION" \
     --build-arg "APT_REFRESH=${APT_REFRESH:-0}" \
     --build-arg "GIT_HASH=$SOURCE_COMMIT" \
+    --build-arg "BMC_FIRMWARE_FILE=$BMC_FIRMWARE_FILE" \
+    --build-arg "BIOS_FIRMWARE_FILE=$BIOS_FIRMWARE_FILE" \
     --build-arg "TINYOS_PYTHON_VERSION=$TINYOS_PYTHON_VERSION" \
     --build-arg "TINYOS_RUNTIME_SOURCE=$TINYOS_RUNTIME_SOURCE" \
     --build-arg "TINYOS_GIT_REPOSITORY=$TINYOS_GIT_REPOSITORY" \

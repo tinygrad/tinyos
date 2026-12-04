@@ -39,7 +39,7 @@ class RunnerTests(unittest.TestCase):
       runner=self.runner, bmc_runner=self.bmc_runner, notify=self.notify, state_path=self.state,
       quick_report_path=self.quick_report, stress_report_path=self.stress_report,
       quick_validation=self.quick, sustained_validation=self.stress,
-      stress_duration=0.1, stress_interval=0.01, lock_path=self.lock,
+      stress_duration=0.1, stress_interval=0.01, lock_path=self.lock, validation_progress=None,
     )
 
   def write_inventory(self, value):
@@ -48,7 +48,7 @@ class RunnerTests(unittest.TestCase):
   def test_full_run_orders_raid_validation_bmc_and_completion(self):
     self.write_inventory(inventory("none"))
     events = []
-    self.quick.side_effect = lambda *args: events.append("quick") or {"status": "pass"}
+    self.quick.side_effect = lambda *args, **kwargs: events.append("quick") or {"status": "pass"}
     self.stress.side_effect = lambda *args, **kwargs: events.append("stress") or {"status": "pass"}
     self.bmc_runner.side_effect = lambda *args, **kwargs: events.append("bmc") or subprocess.CompletedProcess([], 0, "success", "")
     self.notify.side_effect = lambda: events.append("notify") or True

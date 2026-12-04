@@ -16,7 +16,15 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     echo "APT baseline refresh: ${APT_REFRESH}" && \
     bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/00-base
 
-FROM ubuntu-base AS nix-userspace
+FROM ubuntu-base AS firmware
+ARG BMC_FIRMWARE_FILE
+ARG BIOS_FIRMWARE_FILE
+COPY build/downloads/$BMC_FIRMWARE_FILE /tmp/tinyos/firmware/bmc.zip
+COPY build/downloads/$BIOS_FIRMWARE_FILE /tmp/tinyos/firmware/bios.zip
+COPY build/rootfs/stages/02-firmware/ /tmp/tinyos/stages/02-firmware/
+RUN bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/02-firmware
+
+FROM firmware AS nix-userspace
 ARG APT_REFRESH=0
 COPY build/rootfs/stages/05-nix/ /tmp/tinyos/stages/05-nix/
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \

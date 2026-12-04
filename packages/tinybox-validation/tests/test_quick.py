@@ -71,7 +71,42 @@ class QuickTests(unittest.TestCase):
       inventory.write_text(json.dumps({"status": {"platform": "known"}}))
       with mock.patch("tinybox_validation.cli.run_quick_validation", return_value=report) as run, mock.patch("builtins.print"):
         self.assertEqual(main(["quick", "--inventory", str(inventory), "--report", str(root / "report.json")]), 0)
-    self.assertIsNone(run.call_args.args[1])
+    self.assertEqual(run.call_args.args[0], {"status": {"platform": "known"}})
+    self.assertNotIn("expectations", run.call_args.kwargs)
+
+  def test_default_cli_runs_quick_then_stress(self):
+    quick = {"status": "pass", "started_at": "start", "ended_at": "quick-end", "components": {}}
+    stress = {"status": "pass", "started_at": "quick-end", "ended_at": "stress-end", "components": {}}
+    with tempfile.TemporaryDirectory() as temporary:
+      root = Path(temporary)
+      inventory = root / "hardware.json"
+      inventory.write_text(json.dumps({"status": {"platform": "known"}}))
+      arguments = ["--inventory", str(inventory), "--report", str(root / "all.json"), "--quick-report", str(root / "quick.json"), "--stress-report", str(root / "stress.json")]
+      with mock.patch("tinybox_validation.cli.run_quick_validation", return_value=quick) as run_quick, mock.patch("tinybox_validation.cli.run_sustained_validation", return_value=stress) as run_stress, mock.patch("builtins.print"):
+        self.assertEqual(main(arguments), 0)
+      report = json.loads((root / "all.json").read_text())
+      self.assertEqual(report["stage"], "validation")
+      self.assertEqual(report["status"], "pass")
+      self.assertEqual(report["quick"], quick)
+      self.assertEqual(report["stress"], stress)
+      self.assertTrue((root / "quick.json").exists())
+      self.assertTrue((root / "stress.json").exists())
+    run_quick.assert_called_once()
+    run_stress.assert_called_once()
+
+  def test_default_cli_stops_when_quick_fails(self):
+    quick = {"status": "fail", "started_at": "start", "ended_at": "quick-end", "components": {}}
+    with tempfile.TemporaryDirectory() as temporary:
+      root = Path(temporary)
+      inventory = root / "hardware.json"
+      inventory.write_text(json.dumps({"status": {"platform": "known"}}))
+      with mock.patch("tinybox_validation.cli.run_quick_validation", return_value=quick), mock.patch("tinybox_validation.cli.run_sustained_validation") as run_stress, mock.patch("builtins.print"):
+        status = main(["--inventory", str(inventory), "--report", str(root / "all.json"), "--quick-report", str(root / "quick.json"), "--stress-report", str(root / "stress.json")])
+      self.assertEqual(status, 1)
+      run_stress.assert_not_called()
+      report = json.loads((root / "all.json").read_text())
+    self.assertEqual(report["status"], "fail")
+    self.assertIsNone(report["stress"])
 
   def test_cli_can_run_an_independent_component(self):
     report = {"status": "pass", "components": {"cpu": {"status": "pass"}}}
