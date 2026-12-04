@@ -67,6 +67,7 @@ def _run_provision(
   stress_duration=DEFAULT_DURATION,
   stress_interval=DEFAULT_INTERVAL,
   validation_progress=human_progress,
+  raid_only=False,
 ):
   state_path = Path(state_path)
   if state_path.exists():
@@ -78,6 +79,12 @@ def _run_provision(
   # Firmware updates are disabled for now.
   raid_plan = inspect_raid(inventory, runner)
   raid_result = execute_raid(raid_plan, inventory, runner, fstab_path, mountpoint_path)
+  if raid_only:
+    return {
+      "status": "raid complete",
+      "completion_displayed": False,
+      "operations": {"raid": {"profile": raid_plan.profile, "result": raid_result}},
+    }
 
   quick_validation = quick_validation or run_quick_validation
   sustained_validation = sustained_validation or run_sustained_validation

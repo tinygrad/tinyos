@@ -88,6 +88,7 @@ test "$(systemctl is-enabled tinybox-provision.service)" = enabled
 test "$(systemctl show tinybox-provision.service --property=ActiveState --value)" = inactive
 test "$(systemctl show tinybox-provision.service --property=Result --value)" = success
 test "$(tinybox-provision | jq -r .status)" = unsupported
+test "$(tinybox-provision raid | jq -r .status)" = unsupported
 test ! -e /root/.bmc_password
 test ! -e /var/lib/tinybox/provision-complete
 test ! -e /home/tiny/.before_firstsetup
