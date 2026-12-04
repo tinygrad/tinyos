@@ -3,7 +3,6 @@ import shlex
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
 
 PROJECT = Path(__file__).resolve().parents[1]
@@ -13,42 +12,36 @@ from tinybox_hardware import hardware
 DATABASE = json.loads((PROJECT / "src/tinybox_hardware/hardware-db.json").read_text())
 
 
-def memory_module(capacity, memory_type, index):
-  return f"""Handle 0x{index:04X}, DMI type 17, 40 bytes
-Memory Device
-  Size: {capacity} GB
-  Locator: DIMM{index}
-  Type: {memory_type}
-  Manufacturer: Test
-  Part Number: TEST-DIMM
-
-"""
-
-
 class Fixture:
   def __init__(self, board="GENOAD24QM32-2L2T/BCM"):
     self.temporary = tempfile.TemporaryDirectory()
     self.root = Path(self.temporary.name)
-    self.procfs = self.root / "proc"
     self.factory = self.root / "factory.json"
-    self.procfs.mkdir(parents=True)
-    (self.procfs / "meminfo").write_text("MemTotal:        32768000 kB\n")
     self.lshw = {"id": "core", "product": None, "children": [{"id": "memory", "children": []}]}
     self.board = board
     if board is not None:
       self.lshw["children"].insert(0, {"id": "motherboard", "product": board})
     self.lspci = []
-    self.lsusb_output = ""
+    self.usb = self.root / "usb"
+    self.usb.mkdir()
     self.blockdevices = []
     self.root_partition = {
       "name": "vda2", "pkname": "vda", "size": 32_000_000_000,
       "type": "part", "model": None, "serial": None, "mountpoint": "/",
     }
-    self.boot_source = "vda"
     self.add_block("vda", 32)
+    self.blockdevices[0]["children"] = [self.root_partition]
 
   def close(self):
     self.temporary.cleanup()
+
+  def set_display(self, vendor="1d6b", product="0106", serial=None):
+    device = self.usb / "1-1"
+    device.mkdir()
+    (device / "idVendor").write_text(vendor + "\n")
+    (device / "idProduct").write_text(product + "\n")
+    if serial is not None:
+      (device / "serial").write_text(serial + "\n")
 
   def add_gpu(self, index, device="0x7551", vendor="0x1002"):
     self.lspci.append(f"0000:{index:02x}:00.0 VGA compatible controller [0300]: Test GPU [{vendor.removeprefix('0x')}:{device.removeprefix('0x')}]")
@@ -61,9 +54,6 @@ class Fixture:
       "name": name, "pkname": None, "size": capacity_gb * 1_000_000_000,
       "type": "disk", "model": "Test NVMe", "serial": f"SERIAL-{name}", "mountpoint": None,
     })
-
-  def add_network(self, name="eth0", vendor=None, device=None):
-    self.lspci.append(f"0000:e0:00.0 Ethernet controller [0200]: Test NIC [{vendor.removeprefix('0x')}:{device.removeprefix('0x')}]" if vendor and device else "0000:e0:00.0 Ethernet controller [0200]: Test NIC")
 
   def set_memory(self, modules):
     children = []
@@ -79,52 +69,52 @@ class Fixture:
     self.factory.write_text(json.dumps(value))
 
   def command(self, argv, timeout=10):
-    if argv == ["lsusb", "-v", "-d", "1d6b:0106"]:
-      return self.lsusb_output
     if argv == ["dmidecode", "-s", "baseboard-product-name"]:
-      return self.board
+      return self.board + "\n" if self.board is not None else None
     if argv == ["lshw", "-json"]:
       return json.dumps(self.lshw)
     if argv == ["lspci", "-D", "-nn"]:
       return "\n".join(self.lspci) + ("\n" if self.lspci else "")
     if argv[0] == "lsblk":
-      return json.dumps({"blockdevices": self.blockdevices + [self.root_partition]})
+      return json.dumps({"blockdevices": self.blockdevices})
     return None
 
   def detect(self):
-    return hardware.detect(self.procfs, self.factory, DATABASE, self.command, board_file=self.root / "missing-board")
+    return hardware.detect(self.factory, DATABASE, self.command, board_file=self.root / "missing-board", usb_path=self.usb)
 
+
+class HardwareTest(unittest.TestCase):
+  def setUp(self):
+    self.fixture = Fixture()
+    self.addCleanup(lambda: self.fixture.close())
 
   def test_turing_display_detected(self):
-    self.fixture.lsusb_output = "idVendor 1d6b\nidProduct 0106\niSerial 20080411\n"
+    self.fixture.set_display(serial="20080411")
     inventory = self.fixture.detect()
     self.assertEqual(inventory["status"]["display"], "known")
     self.assertTrue(inventory["policy"]["has_display"])
     self.assertIn("TINYBOX_HAS_DISPLAY=1\n", hardware.render_env(inventory))
 
   def test_turing_display_accepts_non_legacy_serial(self):
-    self.fixture.lsusb_output = "idVendor 1d6b\nidProduct 0106\niSerial OTHER\n"
+    self.fixture.set_display(serial="OTHER")
     inventory = self.fixture.detect()
     self.assertEqual(inventory["status"]["display"], "known")
     self.assertTrue(inventory["policy"]["has_display"])
     self.assertIn("TINYBOX_HAS_DISPLAY=1\n", hardware.render_env(inventory))
 
   def test_no_turing_display_is_absent(self):
+    self.fixture.set_display(product="0002")
     inventory = self.fixture.detect()
     self.assertEqual(inventory["status"]["display"], "none")
     self.assertFalse(inventory["policy"]["has_display"])
     self.assertIn("TINYBOX_HAS_DISPLAY=0\n", hardware.render_env(inventory))
 
-  def test_lsusb_failure_is_unknown(self):
-    with mock.patch.object(hardware.shutil, "which", return_value=None):
-      inventory = self.fixture.detect()
+  def test_display_sysfs_failure_is_unknown(self):
+    self.fixture.usb = self.fixture.root / "unavailable-usb"
+    inventory = self.fixture.detect()
     self.assertEqual(inventory["status"]["display"], "unknown")
     self.assertIn("TINYBOX_HAS_DISPLAY=unknown\n", hardware.render_env(inventory))
-
-class HardwareTest(unittest.TestCase):
-  def setUp(self):
-    self.fixture = Fixture()
-    self.addCleanup(lambda: self.fixture.close())
+    self.assertIsNone(inventory["policy"]["has_display"])
 
   def test_g5_r9700_and_16x1_storage(self):
     for index in range(4):
@@ -133,8 +123,7 @@ class HardwareTest(unittest.TestCase):
     for index in range(16):
       self.fixture.add_block(f"nvme{index}n1", 1000)
     self.fixture.set_memory([(32, "DDR5")] * 6)
-    self.fixture.add_network(vendor="0x15b3", device="0x1021")
-    self.fixture.set_factory({"psu_watts": 3400, "case": "tall", "ocp_nic_present": True, "storage_sku": "16x1"})
+    self.fixture.set_factory({"storage_sku": "16x1"})
     inventory = self.fixture.detect()
     self.assertEqual(inventory["platform"], "g5")
     self.assertEqual(inventory["sources"]["platform"], "observed")
@@ -143,14 +132,10 @@ class HardwareTest(unittest.TestCase):
     self.assertEqual(inventory["memory"]["type"], "DDR5")
     self.assertEqual(inventory["gpus"]["model"], "r9700")
     self.assertEqual(inventory["gpus"]["count"], 4)
-    self.assertEqual(len(inventory["display_controllers"]), 1)
+    self.assertEqual(inventory["storage"]["boot_device"], "vda")
     self.assertEqual(inventory["storage"]["data_drive_count"], 16)
     self.assertEqual(inventory["policy"]["raid_profile"], "16x1")
     self.assertEqual(inventory["policy"]["gpu_stack"], "rocm")
-    self.assertTrue(inventory["ocp_nic_present"])
-    self.assertEqual(inventory["sources"]["ocp_nic_present"], "factory-declared")
-    self.assertEqual(inventory["psu_watts"], 3400)
-    self.assertEqual(inventory["case"], "tall")
     self.assertEqual(inventory["detection_status"], "known")
 
   def test_factory_declared_g4_9070xt_and_4x4_storage(self):
@@ -161,19 +146,16 @@ class HardwareTest(unittest.TestCase):
     for index in range(4):
       self.fixture.add_block(f"nvme{index}n1", 4000)
     self.fixture.set_memory([(64, "DDR4")] * 2)
-    self.fixture.set_factory({"platform": "g4", "psu_watts": 1700, "case": "standard"})
+    self.fixture.set_factory({"platform": "g4"})
     inventory = self.fixture.detect()
     self.assertEqual(inventory["platform"], "g4")
     self.assertEqual(inventory["sources"]["platform"], "factory-declared")
     self.assertEqual(inventory["gpus"]["model"], "9070xt")
     self.assertEqual(inventory["memory"]["type"], "DDR4")
     self.assertEqual(inventory["policy"]["raid_profile"], "4x4")
-    self.assertFalse(inventory["ocp_nic_present"])
-    self.assertEqual(inventory["status"]["ocp_nic_present"], "none")
 
   def test_gpu_less_configuration(self):
     self.fixture.set_memory([(16, "DDR5")] * 2)
-    self.fixture.set_factory({"psu_watts": 1700, "case": "standard"})
     inventory = self.fixture.detect()
     self.assertEqual(inventory["gpus"]["status"], "none")
     self.assertEqual(inventory["gpus"]["count"], 0)
@@ -215,8 +197,7 @@ class HardwareTest(unittest.TestCase):
     self.fixture.factory.write_text("{not json")
     self.fixture.set_memory([(32, "DDR5")])
     inventory = self.fixture.detect()
-    self.assertIsNone(inventory["psu_watts"])
-    self.assertEqual(inventory["status"]["psu_watts"], "unknown")
+    self.assertEqual(inventory["unknown_fields"], [])
     self.assertTrue(inventory["warnings"])
 
   def test_unknown_boot_device_disables_raid_policy(self):
@@ -228,12 +209,22 @@ class HardwareTest(unittest.TestCase):
     self.assertIsNone(inventory["storage"]["data_drive_count"])
     self.assertEqual(inventory["policy"]["raid_profile"], "unknown")
 
-  def test_observed_ocp_absence_wins_over_factory_declaration(self):
-    self.fixture.set_factory({"ocp_nic_present": True})
+  def test_inventory_is_limited_to_runtime_and_validation_fields(self):
     self.fixture.set_memory([(32, "DDR5")])
     inventory = self.fixture.detect()
-    self.assertFalse(inventory["ocp_nic_present"])
-    self.assertEqual(inventory["sources"]["ocp_nic_present"], "observed")
+    self.assertEqual(inventory["unknown_fields"], [])
+    self.assertEqual(set(inventory), {
+      "schema_version", "policy_database_version", "package_version", "detection_status",
+      "platform", "motherboard", "memory", "gpus", "storage", "factory_storage_sku",
+      "status", "sources", "policy", "unknown_fields", "unsupported_fields", "warnings",
+    })
+    self.assertEqual(set(inventory["status"]), {"platform", "memory", "gpus", "storage", "display"})
+    environment = hardware.render_env(inventory)
+    self.assertEqual({line.split("=", 1)[0] for line in environment.splitlines()}, {
+      "TINYBOX_PLATFORM", "TINYBOX_GPU_VENDOR", "TINYBOX_GPU_MODEL", "TINYBOX_GPU_COUNT",
+      "TINYBOX_GPU_STACK", "TINYBOX_HAS_DISPLAY", "TINYBOX_RAID_PROFILE",
+      "TINYBOX_FACTORY_STORAGE_SKU", "TINYBOX_DETECTION_STATUS",
+    })
 
   def test_unreadable_block_size_keeps_count_unknown(self):
     self.fixture.add_block("nvme0n1", 1000)
@@ -244,13 +235,13 @@ class HardwareTest(unittest.TestCase):
     self.assertIsNone(inventory["storage"]["data_drive_count"])
     self.assertEqual(inventory["policy"]["raid_profile"], "unknown")
 
-  def test_unreadable_physical_nic_does_not_imply_ocp_absence(self):
-    self.fixture.lspci.append("0000:ef:00.0 Ethernet controller [0200]: Test NIC")
+  def test_nested_root_partition_excludes_boot_disk(self):
+    self.fixture.add_block("nvme0n1", 1000)
     self.fixture.set_memory([(32, "DDR5")])
     inventory = self.fixture.detect()
-    self.assertEqual(inventory["network"]["status"], "unknown")
-    self.assertIsNone(inventory["ocp_nic_present"])
-    self.assertEqual(inventory["status"]["ocp_nic_present"], "unknown")
+    self.assertEqual(inventory["storage"]["boot_device"], "vda")
+    self.assertEqual(inventory["storage"]["data_drive_count"], 1)
+    self.assertEqual([device["role"] for device in inventory["storage"]["devices"]], ["boot", "data"])
 
   def test_outputs_are_shell_safe_and_atomically_replaced(self):
     self.fixture.set_memory([(32, "DDR5")])
@@ -260,7 +251,7 @@ class HardwareTest(unittest.TestCase):
     (output / "hardware.json").write_text("stale")
     (output / "machine.env").write_text("stale")
     hardware.write_outputs(output, inventory)
-    self.assertEqual(json.loads((output / "hardware.json").read_text())["schema_version"], 1)
+    self.assertEqual(json.loads((output / "hardware.json").read_text())["schema_version"], 2)
     for line in (output / "machine.env").read_text().splitlines():
       key, value = line.split("=", 1)
       self.assertTrue(key.startswith("TINYBOX_"))

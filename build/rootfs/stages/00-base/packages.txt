@@ -3,6 +3,7 @@ bash-completion
 btop
 build-essential
 ca-certificates
+clang
 cloud-initramfs-growroot
 cmake
 command-not-found
@@ -37,6 +38,7 @@ mdadm
 nano
 netbase
 netplan.io
+nvme-cli
 openssh-server
 pciutils
 python-is-python3
