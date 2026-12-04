@@ -24,8 +24,6 @@ class RunnerTests(unittest.TestCase):
     self.fstab = self.root / "fstab"
     self.mountpoint = self.root / "raid"
     self.lock = self.root / "provision.lock"
-    self.expectations = self.root / "pcie.json"
-    self.expectations.write_text("{}")
     self.quick_report = self.root / "quick.json"
     self.stress_report = self.root / "stress.json"
     self.runner = FakeRunner()
@@ -39,7 +37,7 @@ class RunnerTests(unittest.TestCase):
       inventory_path=self.inventory, credentials_path=self.credentials,
       fstab_path=self.fstab, mountpoint_path=self.mountpoint,
       runner=self.runner, bmc_runner=self.bmc_runner, notify=self.notify, state_path=self.state,
-      expectations_path=self.expectations, quick_report_path=self.quick_report, stress_report_path=self.stress_report,
+      quick_report_path=self.quick_report, stress_report_path=self.stress_report,
       quick_validation=self.quick, sustained_validation=self.stress,
       stress_duration=0.1, stress_interval=0.01, lock_path=self.lock,
     )
@@ -66,6 +64,7 @@ class RunnerTests(unittest.TestCase):
     first_password = self.credentials.read_text()
     self.assertTrue(self.state.exists())
     self.assertEqual(self.stress.call_args.kwargs["duration"], 0.1)
+    self.assertIsNone(self.quick.call_args.args[1])
 
     second = run_provision(**self.arguments())
     self.assertEqual(second, {"status": "already complete", "completion_displayed": False})

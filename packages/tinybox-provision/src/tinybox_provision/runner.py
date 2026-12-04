@@ -12,7 +12,6 @@ from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, run_su
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
 COMPLETION_MARKER = Path("/var/lib/tinybox/provision-complete")
 DEFAULT_LOCK = Path("/run/tinybox/provision.lock")
-DEFAULT_EXPECTATIONS = Path("/etc/tinybox/pcie-expectations.json")
 DEFAULT_QUICK_REPORT = Path("/var/lib/tinybox/quick-validation.json")
 DEFAULT_STRESS_REPORT = Path("/var/lib/tinybox/sustained-stress.json")
 
@@ -60,7 +59,6 @@ def _run_provision(
   runner=subprocess.run,
   bmc_runner=subprocess.run,
   notify=notify_completion,
-  expectations_path=DEFAULT_EXPECTATIONS,
   quick_report_path=DEFAULT_QUICK_REPORT,
   stress_report_path=DEFAULT_STRESS_REPORT,
   quick_validation=None,
@@ -76,13 +74,12 @@ def _run_provision(
   if inventory.get("status", {}).get("platform") != "known":
     return unsupported(inventory)
 
-  expectations = load_json(expectations_path, "PCIe expectations")
   raid_plan = inspect_raid(inventory, runner)
   raid_result = execute_raid(raid_plan, inventory, runner, fstab_path, mountpoint_path)
 
   quick_validation = quick_validation or run_quick_validation
   sustained_validation = sustained_validation or run_sustained_validation
-  quick_report = quick_validation(inventory, expectations)
+  quick_report = quick_validation(inventory, None)
   require_validation_pass(quick_report, quick_report_path, "quick validation")
   stress_report = sustained_validation(inventory, duration=stress_duration, interval=stress_interval)
   require_validation_pass(stress_report, stress_report_path, "sustained stress")

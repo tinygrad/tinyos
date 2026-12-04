@@ -7,7 +7,6 @@ from tinybox_validation.quick import COMPONENTS, atomic_json, load_json, new_rep
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, new_stress_report, run_sustained_validation
 
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
-DEFAULT_EXPECTATIONS = Path("/etc/tinybox/pcie-expectations.json")
 DEFAULT_REPORT = Path("/var/lib/tinybox/quick-validation.json")
 DEFAULT_STRESS_REPORT = Path("/var/lib/tinybox/sustained-stress.json")
 
@@ -15,7 +14,7 @@ def main(argv=None):
   parser = argparse.ArgumentParser(description=__doc__)
   parser.add_argument("component", nargs="?", default="quick", choices=("quick", "stress", *COMPONENTS))
   parser.add_argument("--inventory", type=Path, default=DEFAULT_INVENTORY)
-  parser.add_argument("--pcie-expectations", type=Path, default=DEFAULT_EXPECTATIONS)
+  parser.add_argument("--pcie-expectations", type=Path, help="optional debug override; platform policy is used by default")
   parser.add_argument("--report", type=Path)
   parser.add_argument("--duration", type=float, default=DEFAULT_DURATION, help="sustained stress duration in seconds")
   parser.add_argument("--interval", type=float, default=DEFAULT_INTERVAL, help="monitoring interval in seconds")
@@ -28,7 +27,7 @@ def main(argv=None):
     else:
       selected = COMPONENTS if args.component == "quick" else (args.component,)
       inventory = load_json(args.inventory, "hardware inventory") if args.component in {"quick", "drives", "gpus", "pcie"} else None
-      expectations = load_json(args.pcie_expectations, "PCIe expectations") if args.component in {"quick", "pcie"} else None
+      expectations = load_json(args.pcie_expectations, "PCIe expectations") if args.pcie_expectations and args.component in {"quick", "pcie"} else None
       report = run_quick_validation(inventory, expectations, selected=selected, require_platform=args.component == "quick")
   except Exception as error:
     report = new_stress_report() if args.component == "stress" else new_report()

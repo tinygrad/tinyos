@@ -8,7 +8,7 @@ from unittest import mock
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.system import (
   _apply_memory_pattern, check_cpu_batch, validate_cpu, validate_drives,
-  validate_memory, validate_pcie,
+  validate_memory, validate_pcie, _derived_pcie_expectations,
 )
 
 
@@ -140,6 +140,43 @@ class PcieTests(unittest.TestCase):
     (self.device / "aer_dev_correctable").write_text("RxErr 0\nBadTLP 0\n")
     self.inventory = {"gpus": {"status": "known", "count": 1, "devices": [{"address": self.address}]}}
     self.expectations = {"devices": {self.address: {"width": 16, "speed_gt_s": 32}}}
+
+  def test_g5_four_gpu_policy_is_x16_pcie5(self):
+    value = {
+      "status": {"platform": "known"}, "platform": "g5",
+      "gpus": {"status": "known", "model": "r9700", "count": 4, "devices": [{"address": f"0000:{i:02x}:00.0"} for i in range(1, 5)]},
+    }
+    expected = _derived_pcie_expectations(value)
+    self.assertEqual(len(expected), 4)
+    self.assertTrue(all(item == {"width": 16, "speed_gt_s": 32} for item in expected.values()))
+
+  def test_g4_six_gpu_and_g5_fourteen_gpu_policies(self):
+    def inventory(platform, model, count):
+      return {
+        "status": {"platform": "known"}, "platform": platform,
+        "gpus": {"status": "known", "model": model, "count": count, "devices": [{"address": f"0000:{i:02x}:00.0"} for i in range(1, count + 1)]},
+      }
+    g4 = _derived_pcie_expectations(inventory("g4", "9070xt", 6))
+    self.assertTrue(all(item == {"width": 16, "speed_gt_s": 16} for item in g4.values()))
+    g5 = _derived_pcie_expectations(inventory("g5", "r9700", 14))
+    self.assertTrue(all(item == {"width": 8, "speed_gt_s": 32} for item in g5.values()))
+
+  def test_gpu_less_policy_checks_aer_without_link_expectations(self):
+    value = {"status": {"platform": "known"}, "platform": "g5", "gpus": {"status": "none", "count": 0}}
+    result = validate_pcie(value, sysfs=self.root)
+    self.assertEqual(result["status"], "pass")
+    self.assertEqual(result["details"]["links"], {})
+    self.assertEqual(result["details"]["expectation_source"], "platform-policy")
+
+  def test_derived_policy_rejects_unknown_platform_and_configuration(self):
+    with self.assertRaisesRegex(ValidationError, "known platform"):
+      _derived_pcie_expectations({"status": {"platform": "unknown"}})
+    value = {
+      "status": {"platform": "known"}, "platform": "g4",
+      "gpus": {"status": "known", "model": "r9700", "count": 14, "devices": []},
+    }
+    with self.assertRaisesRegex(ValidationError, "only supported on G5"):
+      _derived_pcie_expectations(value)
 
   def test_matching_link_and_zero_aer_counters_pass(self):
     result = validate_pcie(self.inventory, self.expectations, self.root)

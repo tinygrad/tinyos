@@ -227,6 +227,32 @@ def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 102
   _check_kernel_errors(runner)
   return passed(array="/dev/md0", members=members, reads=reads, kernel_io_errors=0)
 
+def _derived_pcie_expectations(inventory):
+  if inventory.get("status", {}).get("platform") != "known":
+    raise ValidationError("PCIe policy requires a known platform")
+  platform = inventory.get("platform")
+  if platform not in {"g4", "g5"}:
+    raise ValidationError(f"no PCIe policy for platform: {platform}")
+  gpus = inventory.get("gpus", {})
+  if gpus.get("status") == "none":
+    if gpus.get("count") != 0:
+      raise ValidationError("GPU-less inventory has a nonzero or unknown GPU count")
+    return {}
+  if gpus.get("status") != "known":
+    raise ValidationError("GPU inventory is incomplete or unsupported")
+  model, count = gpus.get("model"), gpus.get("count")
+  allowed = {"9070xt": {4, 6}, "r9700": {4, 6, 14}}
+  if model not in allowed or count not in allowed[model]:
+    raise ValidationError(f"unsupported GPU configuration for PCIe validation: {count}x {model}")
+  if count == 14 and platform != "g5":
+    raise ValidationError("14x R9700 is only supported on G5")
+  addresses = [device.get("address", "").lower() for device in gpus.get("devices", [])]
+  if len(addresses) != count or len(set(addresses)) != len(addresses) or any(not address for address in addresses):
+    raise ValidationError("GPU PCI addresses are incomplete or ambiguous")
+  width = 8 if count == 14 else 16
+  speed = 16 if platform == "g4" else 32
+  return {address: {"width": width, "speed_gt_s": float(speed)} for address in addresses}
+
 def _pcie_expectations(value):
   if not isinstance(value, dict) or not isinstance(value.get("devices"), dict) or not value["devices"]:
     raise ValidationError("PCIe expectations must contain at least one device")
@@ -279,8 +305,9 @@ def _aer_counters(sysfs):
     raise ValidationError("PCIe AER counters are unavailable")
   return counters
 
-def validate_pcie(inventory, expectations, sysfs="/sys/bus/pci/devices"):
-  expected = _pcie_expectations(expectations)
+def validate_pcie(inventory, expectations=None, sysfs="/sys/bus/pci/devices"):
+  expected = _pcie_expectations(expectations) if expectations is not None else _derived_pcie_expectations(inventory)
+  expectation_source = "explicit" if expectations is not None else "platform-policy"
   gpus = inventory.get("gpus", {})
   if gpus.get("status") not in {"known", "none"}:
     raise ValidationError("GPU inventory is incomplete or unsupported")
@@ -310,4 +337,4 @@ def validate_pcie(inventory, expectations, sysfs="/sys/bus/pci/devices"):
         f"expected x{requirement['width']} at {requirement['speed_gt_s']} GT/s"
       )
     links[address] = {"width": width, "speed_gt_s": speed}
-  return passed(links=links, aer_counters=_aer_counters(root))
+  return passed(links=links, aer_counters=_aer_counters(root), expectation_source=expectation_source)

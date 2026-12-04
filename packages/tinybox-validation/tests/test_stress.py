@@ -3,7 +3,6 @@ import multiprocessing
 import os
 import signal
 import tempfile
-import threading
 import time
 import unittest
 from pathlib import Path
@@ -61,6 +60,11 @@ class DeadlineExit:
     return passed()
 
 
+class SignalParent:
+  def __call__(self):
+    os.kill(os.getppid(), signal.SIGTERM)
+    return observation()
+
 class Monitor:
   def __init__(self, *steps):
     self.steps = steps
@@ -74,7 +78,7 @@ class Monitor:
     time.sleep(delay)
     if isinstance(value, BaseException):
       raise value
-    return value
+    return value() if callable(value) else value
 
 
 class StressTests(unittest.TestCase):
@@ -163,12 +167,8 @@ class StressTests(unittest.TestCase):
   def test_sigterm_kills_workers_and_returns_failure(self):
     for name in COMPONENTS:
       self.checks[name] = Check(name, delay=10)
-    timer = threading.Timer(0.2, lambda: os.kill(os.getpid(), signal.SIGTERM))
-    timer.start()
-    try:
-      report = self.run_stress(duration=5)
-    finally:
-      timer.cancel()
+    monitor = Monitor((0, observation()), (0, SignalParent()))
+    report = self.run_stress(duration=5, monitor=monitor)
     self.assertEqual(report["status"], "fail")
     self.assertIn("SIGTERM", report["monitoring"]["error"])
     self.assertLess(report["elapsed_seconds"], 2)

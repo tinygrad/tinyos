@@ -63,6 +63,16 @@ class QuickTests(unittest.TestCase):
     self.assertEqual(report["status"], "fail")
     self.assertEqual(report["components"]["input"]["status"], "fail")
 
+  def test_quick_cli_uses_platform_policy_without_expectations_file(self):
+    report = {"status": "pass", "components": {}}
+    with tempfile.TemporaryDirectory() as temporary:
+      root = Path(temporary)
+      inventory = root / "hardware.json"
+      inventory.write_text(json.dumps({"status": {"platform": "known"}}))
+      with mock.patch("tinybox_validation.cli.run_quick_validation", return_value=report) as run, mock.patch("builtins.print"):
+        self.assertEqual(main(["quick", "--inventory", str(inventory), "--report", str(root / "report.json")]), 0)
+    self.assertIsNone(run.call_args.args[1])
+
   def test_cli_can_run_an_independent_component(self):
     report = {"status": "pass", "components": {"cpu": {"status": "pass"}}}
     with tempfile.TemporaryDirectory() as temporary:
