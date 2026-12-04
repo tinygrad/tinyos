@@ -1,4 +1,5 @@
 import json
+import fcntl
 import subprocess
 import tempfile
 import unittest
@@ -22,80 +23,152 @@ class RunnerTests(unittest.TestCase):
     self.state = self.root / "provision-complete"
     self.fstab = self.root / "fstab"
     self.mountpoint = self.root / "raid"
+    self.lock = self.root / "provision.lock"
+    self.expectations = self.root / "pcie.json"
+    self.expectations.write_text("{}")
+    self.quick_report = self.root / "quick.json"
+    self.stress_report = self.root / "stress.json"
+    self.runner = FakeRunner()
+    self.bmc_runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "success", ""))
+    self.notify = mock.Mock(return_value=True)
+    self.quick = mock.Mock(return_value={"status": "pass"})
+    self.stress = mock.Mock(return_value={"status": "pass"})
+
+  def arguments(self):
+    return dict(
+      inventory_path=self.inventory, credentials_path=self.credentials,
+      fstab_path=self.fstab, mountpoint_path=self.mountpoint,
+      runner=self.runner, bmc_runner=self.bmc_runner, notify=self.notify, state_path=self.state,
+      expectations_path=self.expectations, quick_report_path=self.quick_report, stress_report_path=self.stress_report,
+      quick_validation=self.quick, sustained_validation=self.stress,
+      stress_duration=0.1, stress_interval=0.01, lock_path=self.lock,
+    )
 
   def write_inventory(self, value):
     self.inventory.write_text(json.dumps(value))
 
-  def test_full_run_is_idempotent_and_skips_when_complete(self):
+  def test_full_run_orders_raid_validation_bmc_and_completion(self):
     self.write_inventory(inventory("none"))
-    runner = FakeRunner()
-    bmc_runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "success", ""))
-    notify = mock.Mock(return_value=True)
-    arguments = dict(
-      inventory_path=self.inventory, credentials_path=self.credentials,
-      fstab_path=self.fstab, mountpoint_path=self.mountpoint,
-      runner=runner, bmc_runner=bmc_runner, notify=notify, state_path=self.state,
-    )
-    first = run_provision(**arguments)
+    events = []
+    self.quick.side_effect = lambda *args: events.append("quick") or {"status": "pass"}
+    self.stress.side_effect = lambda *args, **kwargs: events.append("stress") or {"status": "pass"}
+    self.bmc_runner.side_effect = lambda *args, **kwargs: events.append("bmc") or subprocess.CompletedProcess([], 0, "success", "")
+    self.notify.side_effect = lambda: events.append("notify") or True
+    with mock.patch("tinybox_provision.runner.execute_raid", side_effect=lambda *args: events.append("raid") or "not required"):
+      first = run_provision(**self.arguments())
+    self.assertEqual(events, ["raid", "quick", "stress", "bmc", "notify"])
     self.assertEqual(first["status"], "complete")
     self.assertTrue(first["completion_displayed"])
-    notify.assert_called_once_with()
-    self.assertEqual(first["operations"]["raid"]["result"], "not required")
+    self.assertEqual(first["operations"]["quick-validation"]["status"], "pass")
+    self.assertEqual(first["operations"]["sustained-stress"]["status"], "pass")
+    self.assertTrue(self.quick_report.exists())
+    self.assertTrue(self.stress_report.exists())
     first_password = self.credentials.read_text()
     self.assertTrue(self.state.exists())
-    second = run_provision(**arguments)
+    self.assertEqual(self.stress.call_args.kwargs["duration"], 0.1)
+
+    second = run_provision(**self.arguments())
     self.assertEqual(second, {"status": "already complete", "completion_displayed": False})
     self.assertEqual(self.credentials.read_text(), first_password)
-    self.assertEqual(bmc_runner.call_count, 1)
+    self.assertEqual(self.bmc_runner.call_count, 1)
+    self.assertEqual(self.quick.call_count, 1)
+    self.assertEqual(self.stress.call_count, 1)
 
   def test_unknown_platform_skips_without_mutation(self):
     value = inventory("none")
     value["status"]["platform"] = "unknown"
     self.write_inventory(value)
-    runner = FakeRunner()
     with mock.patch("tinybox_provision.runner.ensure_credentials") as credentials:
-      summary = run_provision(self.inventory, self.credentials, runner=runner)
+      summary = run_provision(**self.arguments())
     self.assertEqual(summary, {"status": "unsupported", "platform": "unknown"})
     credentials.assert_not_called()
-    self.assertEqual(runner.calls, [])
+    self.quick.assert_not_called()
+    self.stress.assert_not_called()
+    self.assertEqual(self.runner.calls, [])
     self.assertFalse(self.credentials.exists())
 
   def test_missing_inventory_fails_before_mutation(self):
     with self.assertRaisesRegex(ProvisionError, "hardware inventory"):
-      run_provision(self.inventory, self.credentials)
+      run_provision(**self.arguments())
     self.assertFalse(self.credentials.exists())
+    self.quick.assert_not_called()
 
-  def test_raid_validation_failure_happens_before_bmc_mutation(self):
+  def test_raid_validation_failure_happens_before_validation_and_bmc(self):
     value = inventory("4x4")
     value["storage"]["devices"][0]["serial"] = "EXPECTED"
     self.write_inventory(value)
-    runner = FakeRunner(blank_entries(value))
-    runner.entries[1]["serial"] = "ACTUAL"
+    self.runner = FakeRunner(blank_entries(value))
+    self.runner.entries[1]["serial"] = "ACTUAL"
     with mock.patch("tinybox_provision.runner.ensure_credentials") as credentials:
       with self.assertRaisesRegex(ProvisionError, "identity changed"):
-        run_provision(self.inventory, self.credentials, runner=runner, bmc_runner=mock.Mock())
+        run_provision(**self.arguments())
     credentials.assert_not_called()
+    self.quick.assert_not_called()
+    self.stress.assert_not_called()
 
+  def test_quick_failure_prevents_stress_and_bmc_mutation(self):
+    self.write_inventory(inventory("none"))
+    self.quick.return_value = {"status": "fail", "components": {"cpu": {"status": "fail"}}}
+    with mock.patch("tinybox_provision.runner.ensure_credentials") as credentials:
+      with self.assertRaisesRegex(ProvisionError, "quick validation failed"):
+        run_provision(**self.arguments())
+    self.stress.assert_not_called()
+    credentials.assert_not_called()
+    self.bmc_runner.assert_not_called()
+    self.assertFalse(self.state.exists())
+    self.assertEqual(json.loads(self.quick_report.read_text())["status"], "fail")
 
+  def test_stress_failure_prevents_bmc_mutation_and_completion(self):
+    self.write_inventory(inventory("none"))
+    self.stress.return_value = {"status": "fail", "components": {"gpus": {"status": "fail"}}}
+    with mock.patch("tinybox_provision.runner.ensure_credentials") as credentials:
+      with self.assertRaisesRegex(ProvisionError, "sustained stress failed"):
+        run_provision(**self.arguments())
+    self.quick.assert_called_once()
+    credentials.assert_not_called()
+    self.bmc_runner.assert_not_called()
+    self.assertFalse(self.credentials.exists())
+    self.assertFalse(self.state.exists())
+    self.assertEqual(json.loads(self.stress_report.read_text())["status"], "fail")
 
   def test_new_credentials_are_removed_when_ipmi_apply_fails(self):
     self.write_inventory(inventory("none"))
-    runner = FakeRunner()
-    bmc_runner = mock.Mock(return_value=subprocess.CompletedProcess([], 1, "", "access denied"))
+    self.bmc_runner.return_value = subprocess.CompletedProcess([], 1, "", "access denied")
     with self.assertRaises(ProvisionError):
-      run_provision(self.inventory, self.credentials, runner=runner, bmc_runner=bmc_runner)
+      run_provision(**self.arguments())
+    self.quick.assert_called_once()
+    self.stress.assert_called_once()
     self.assertFalse(self.credentials.exists())
+    self.assertFalse(self.state.exists())
+
+  def test_concurrent_invocation_skips_without_mutation(self):
+    with self.lock.open("a+") as lock:
+      fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+      summary = run_provision(**self.arguments())
+    self.assertEqual(summary, {"status": "already running", "completion_displayed": False})
+    self.quick.assert_not_called()
+    self.stress.assert_not_called()
+    self.bmc_runner.assert_not_called()
+    self.assertFalse(self.credentials.exists())
+
+  def test_internal_io_error_is_not_misreported_as_lock_failure(self):
+    with mock.patch("tinybox_provision.runner._run_provision", side_effect=OSError("disk failed")):
+      with self.assertRaisesRegex(OSError, "^disk failed$"):
+        run_provision(**self.arguments())
 
   def test_completion_marker_skips_without_reading_inventory(self):
     self.state.write_text("")
-    summary = run_provision(self.inventory, self.credentials, state_path=self.state)
+    summary = run_provision(**self.arguments())
     self.assertEqual(summary, {"status": "already complete", "completion_displayed": False})
     self.assertFalse(self.credentials.exists())
+    self.quick.assert_not_called()
+    self.stress.assert_not_called()
 
   def test_bare_cli_runs_provisioning(self):
     with mock.patch("tinybox_provision.cli.run_provision", return_value={"status": "complete"}) as run, mock.patch("builtins.print"):
       self.assertEqual(main([]), 0)
     run.assert_called_once_with()
+
 
 if __name__ == "__main__":
   unittest.main()

@@ -6,3 +6,25 @@ requires-python = "==3.14.*"
 name = "tinybox-provision"
 version = "0.1.0"
 source = { editable = "." }
+dependencies = [
+    { name = "tinybox-validation" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "tinybox-validation", directory = "../tinybox-validation" }]
+
+[[package]]
+name = "tinybox-validation"
+version = "0.1.0"
+source = { directory = "../tinybox-validation" }
+dependencies = [
+    { name = "tinygrad" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "tinygrad", git = "https://github.com/tinygrad/tinygrad.git?rev=2e5949530a5d2b31b6fe5d1da8f0eef57c06c943" }]
+
+[[package]]
+name = "tinygrad"
+version = "0.14.0"
+source = { git = "https://github.com/tinygrad/tinygrad.git?rev=2e5949530a5d2b31b6fe5d1da8f0eef57c06c943#2e5949530a5d2b31b6fe5d1da8f0eef57c06c943" }

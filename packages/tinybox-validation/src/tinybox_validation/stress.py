@@ -1,0 +1,364 @@
+import multiprocessing
+import os
+import queue
+import signal
+import subprocess
+import threading
+import time
+from functools import partial
+from pathlib import Path
+
+from tinybox_validation.errors import ValidationError
+from tinybox_validation.gpu import validate_gpus
+from tinybox_validation.monitor import observe_hwmon
+from tinybox_validation.quick import timestamp
+from tinybox_validation.system import _aer_counters, _check_kernel_errors, validate_cpu, validate_drives, validate_memory
+
+DEFAULT_DURATION = 2 * 60 * 60
+DEFAULT_INTERVAL = 60
+MAX_DURATION = 7 * 24 * 60 * 60
+ROUND_TIMEOUT = 300
+MONITOR_TIMEOUT = 30
+SUPERVISOR_TICK = 0.05
+MAX_SAMPLES = 1024
+COMPONENTS = ("cpu", "memory", "drives", "gpus")
+
+
+class StressInterrupted(RuntimeError):
+  pass
+
+
+def observe_system():
+  observation = observe_hwmon()
+  _check_kernel_errors(subprocess.run)
+  return observation
+
+
+def new_stress_report():
+  return {
+    "schema_version": 1,
+    "stage": "sustained-stress",
+    "status": "pass",
+    "started_at": timestamp(),
+    "components": {},
+    "monitoring": {"samples": [], "observation_count": 0, "samples_truncated": False},
+  }
+
+
+def _duration(value, name, maximum):
+  if not isinstance(value, (int, float)) or isinstance(value, bool) or not 0 < value <= maximum:
+    raise ValidationError(f"{name} must be between 0 and {maximum} seconds")
+  return value
+
+
+def _watch_parent(parent_pid):
+  while os.getppid() == parent_pid:
+    time.sleep(0.1)
+  try:
+    os.killpg(os.getpid(), signal.SIGKILL)
+  except ProcessLookupError:
+    pass
+
+
+def _start_child(parent_pid):
+  os.setsid()
+  threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True).start()
+
+
+def _component_process(name, check, stop, state, results, parent_pid):
+  _start_child(parent_pid)
+  rounds = 0
+  last = None
+  try:
+    while not stop.is_set():
+      with state["lock"]:
+        state["started"].value = time.monotonic()
+      last = check()
+      if not isinstance(last, dict):
+        raise ValidationError(f"{name} returned an invalid result")
+      if last.get("status") == "not-applicable":
+        with state["lock"]:
+          state["started"].value = 0
+        results.put((name, {"status": "not-applicable", "rounds": 0, "reason": last.get("reason", "not applicable")}))
+        return
+      if last.get("status") != "pass":
+        raise ValidationError(last.get("reason") or f"{name} did not pass")
+      rounds += 1
+      with state["lock"]:
+        state["rounds"].value = rounds
+        state["started"].value = 0
+  except Exception as error:
+    with state["lock"]:
+      state["started"].value = 0
+    results.put((name, {"status": "fail", "rounds": rounds, "reason": str(error) or type(error).__name__}))
+    stop.set()
+    return
+  result = {"status": "pass" if rounds else "not-run", "rounds": rounds}
+  if not rounds:
+    result["reason"] = "component did not complete a checked round"
+  if last is not None:
+    result["last"] = last
+  results.put((name, result))
+
+
+def _monitor_process(monitor, aer, parent_pid, channel):
+  _start_child(parent_pid)
+  try:
+    observation = monitor()
+    counters = aer()
+    if not isinstance(observation, dict) or not isinstance(counters, dict):
+      raise ValidationError("hardware monitoring returned an invalid result")
+    channel.put((True, (observation, counters)))
+  except BaseException as error:
+    channel.put((False, error))
+
+
+def _signal_group(process, sig):
+  if process.pid is None:
+    return
+  try:
+    os.killpg(process.pid, sig)
+  except ProcessLookupError:
+    pass
+
+
+def _kill_group(process):
+  _signal_group(process, signal.SIGTERM)
+  process.join(0.1)
+  _signal_group(process, signal.SIGKILL)
+  process.join(5)
+
+
+def _call_monitor(context, monitor, aer, parent_pid, timeout):
+  channel = context.Queue()
+  process = context.Process(target=_monitor_process, args=(monitor, aer, parent_pid, channel))
+  process.start()
+  try:
+    process.join(timeout)
+    if process.is_alive():
+      raise ValidationError(f"hardware monitoring exceeded {timeout} seconds")
+    try:
+      success, value = channel.get(timeout=0.1)
+    except queue.Empty as error:
+      raise ValidationError(f"hardware monitoring exited unexpectedly with status {process.exitcode}") from error
+    if not success:
+      raise value
+    return value
+  finally:
+    _kill_group(process)
+    channel.close()
+
+
+def _collect_results(channel, results):
+  while True:
+    try:
+      name, result = channel.get_nowait()
+    except queue.Empty:
+      return
+    results[name] = result
+
+
+def _throttling_issue(baseline, current):
+  if not isinstance(current, dict):
+    return "counter data unavailable"
+  for key in baseline:
+    if key not in current:
+      return f"counter disappeared: {key}"
+  for key, value in current.items():
+    if isinstance(value, (int, float)) and value > baseline.get(key, 0):
+      return f"counter increased: {key}"
+  return None
+
+
+def _signal_handlers():
+  previous = {}
+  def interrupt(signum, frame):
+    raise StressInterrupted(f"received {signal.Signals(signum).name}")
+  try:
+    for signum in (signal.SIGTERM, signal.SIGHUP):
+      previous[signum] = signal.getsignal(signum)
+      signal.signal(signum, interrupt)
+  except ValueError:
+    for signum, handler in previous.items():
+      signal.signal(signum, handler)
+    return {}
+  return previous
+
+
+def run_sustained_validation(
+  inventory,
+  duration=DEFAULT_DURATION,
+  interval=DEFAULT_INTERVAL,
+  round_timeout=ROUND_TIMEOUT,
+  monitor_timeout=MONITOR_TIMEOUT,
+  checks=None,
+  monitor=None,
+  aer=None,
+  require_platform=True,
+):
+  duration = _duration(duration, "stress duration", MAX_DURATION)
+  interval = _duration(interval, "monitoring interval", 3600)
+  round_timeout = _duration(round_timeout, "round timeout", 3600)
+  monitor_timeout = _duration(monitor_timeout, "monitoring timeout", 300)
+  if interval < 0.01:
+    raise ValidationError("monitoring interval must be at least 0.01 seconds")
+  report = new_stress_report()
+  report["requested_seconds"] = duration
+  report["monitoring"]["interval_seconds"] = interval
+  started = time.monotonic()
+
+  def finalize():
+    report["monitoring"]["sample_count"] = report["monitoring"]["observation_count"]
+    report["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    report["ended_at"] = timestamp()
+    return report
+
+  if require_platform and inventory.get("status", {}).get("platform") != "known":
+    report["status"] = "fail"
+    report["components"]["inventory"] = {"status": "fail", "reason": "hardware platform is unknown or unsupported"}
+    return finalize()
+
+  checks = checks or {
+    "cpu": partial(validate_cpu, seconds=min(60, max(1, int(interval)))),
+    "memory": validate_memory,
+    "drives": partial(validate_drives, inventory),
+    "gpus": partial(validate_gpus, inventory),
+  }
+  if set(checks) != set(COMPONENTS):
+    raise ValidationError(f"stress checks must be exactly {', '.join(COMPONENTS)}")
+  monitor = monitor or observe_system
+  aer = aer or partial(_aer_counters, Path("/sys/bus/pci/devices"))
+  context = multiprocessing.get_context("spawn")
+  stop = context.Event()
+  channel = context.Queue()
+  results = {}
+  processes = {}
+  states = {}
+  signaled = set()
+  survivors = set()
+  parent_pid = os.getpid()
+  previous_handlers = _signal_handlers()
+  samples = report["monitoring"]["samples"]
+  deadline_complete = False
+
+  def sample():
+    observation, counters = _call_monitor(context, monitor, aer, parent_pid, monitor_timeout)
+    value = dict(observation)
+    value["timestamp"] = timestamp()
+    value["elapsed_seconds"] = round(time.monotonic() - started, 3)
+    value["aer_counters"] = counters
+    throttled = _throttling_issue(samples[0].get("throttling", {}), value.get("throttling", {})) if samples else None
+    if throttled:
+      raise ValidationError(f"thermal throttling {throttled}")
+    report["monitoring"]["observation_count"] += 1
+    if len(samples) < MAX_SAMPLES:
+      samples.append(value)
+    else:
+      samples[-1] = value
+      report["monitoring"]["samples_truncated"] = True
+
+  def shutdown():
+    stop.set()
+    for process in processes.values():
+      process.join(0.05)
+    for name, process in processes.items():
+      if process.is_alive():
+        signaled.add(name)
+      _signal_group(process, signal.SIGTERM)
+    for process in processes.values():
+      process.join(0.1)
+    for process in processes.values():
+      _signal_group(process, signal.SIGKILL)
+    for name, process in processes.items():
+      process.join(5)
+      if process.is_alive():
+        survivors.add(name)
+    _collect_results(channel, results)
+
+  deadline = started + duration
+  next_sample = started + interval
+  try:
+    sample()
+    for name in COMPONENTS:
+      states[name] = {"lock": context.Lock(), "started": context.Value("d", 0.0), "rounds": context.Value("Q", 0)}
+      process = context.Process(target=_component_process, args=(name, checks[name], stop, states[name], channel, parent_pid))
+      process.start()
+      processes[name] = process
+
+    while not stop.is_set():
+      now = time.monotonic()
+      _collect_results(channel, results)
+      next_timeout = min(deadline, next_sample) - now
+      for name, process in processes.items():
+        if name in results:
+          continue
+        if process.exitcode is not None:
+          process.join(0.01)
+          _collect_results(channel, results)
+          if name not in results:
+            results[name] = {"status": "fail", "rounds": states[name]["rounds"].value, "reason": f"worker exited unexpectedly with status {process.exitcode}"}
+            stop.set()
+            break
+        with states[name]["lock"]:
+          round_started = states[name]["started"].value
+        if round_started and now - round_started >= round_timeout:
+          results[name] = {"status": "fail", "rounds": states[name]["rounds"].value, "reason": f"round exceeded {round_timeout} seconds"}
+          stop.set()
+          break
+        if round_started:
+          next_timeout = min(next_timeout, round_started + round_timeout - now)
+      if stop.is_set():
+        break
+      now = time.monotonic()
+      if now >= deadline:
+        deadline_complete = True
+        break
+      next_timeout = min(next_timeout, deadline - now, next_sample - now, SUPERVISOR_TICK)
+      if next_timeout > 0 and stop.wait(next_timeout):
+        break
+      if time.monotonic() >= next_sample:
+        sample()
+        next_sample = time.monotonic() + interval
+  except KeyboardInterrupt:
+    report["status"] = "fail"
+    report["monitoring"]["error"] = "interrupted"
+  except Exception as error:
+    report["status"] = "fail"
+    report["monitoring"]["error"] = str(error) or type(error).__name__
+  finally:
+    shutdown()
+    channel.close()
+
+  for name in COMPONENTS:
+    if name not in states:
+      continue
+    process = processes[name]
+    rounds = states[name]["rounds"].value
+    if name in survivors:
+      results[name] = {"status": "fail", "rounds": rounds, "reason": "component could not be terminated"}
+    elif name not in results:
+      if deadline_complete and name in signaled and process.exitcode in (-signal.SIGTERM, -signal.SIGKILL):
+        results[name] = (
+          {"status": "pass", "rounds": rounds, "stopped_at_deadline": True} if rounds else
+          {"status": "fail", "rounds": 0, "reason": "component did not complete a checked round"}
+        )
+      elif process.exitcode is not None:
+        results[name] = {"status": "fail", "rounds": rounds, "reason": f"worker exited unexpectedly with status {process.exitcode}"}
+      else:
+        results[name] = {"status": "fail", "rounds": rounds, "reason": "component did not return a result"}
+    report["components"][name] = results[name]
+    if results[name]["status"] not in {"pass", "not-applicable"}:
+      report["status"] = "fail"
+
+  if report["status"] == "pass":
+    try:
+      sample()
+    except KeyboardInterrupt:
+      report["status"] = "fail"
+      report["monitoring"]["error"] = "interrupted"
+    except Exception as error:
+      report["status"] = "fail"
+      report["monitoring"]["error"] = str(error) or type(error).__name__
+  for signum, handler in previous_handlers.items():
+    signal.signal(signum, handler)
+  return finalize()

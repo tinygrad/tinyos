@@ -7,10 +7,12 @@ name = "tinybox-provision"
 version = "0.1.0"
 description = "tinybox factory provisioning operations"
 requires-python = ">=3.14,<3.15"
-dependencies = []
+dependencies = ["tinybox-validation"]
 
 [project.scripts]
 tinybox-provision = "tinybox_provision.cli:main"
+[tool.uv.sources]
+tinybox-validation = { path = "../tinybox-validation" }
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/tinybox_provision"]
