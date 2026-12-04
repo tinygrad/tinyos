@@ -29,6 +29,7 @@ tinybox-hardware --help > /dev/null
 tinybox-display --help > /dev/null
 tinybox-button --help > /dev/null
 tinybox-provision --help > /dev/null
+tinybox-validate --help > /dev/null
 tinyos-runtime-update --help > /dev/null
 tinybox-firstsetup --help > /dev/null
 tinybox-firstsetup-revert --help > /dev/null

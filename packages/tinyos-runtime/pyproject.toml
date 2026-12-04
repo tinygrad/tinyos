@@ -12,6 +12,7 @@ dependencies = [
   "tinybox-display",
   "tinybox-hardware",
   "tinybox-provision",
+  "tinybox-validation",
 ]
 
 [project.scripts]
@@ -23,12 +24,14 @@ tinybox-button = "tinybox_button.button:main"
 tinybox-display = "tinybox_display.cli:main"
 tinybox-hardware = "tinybox_hardware.hardware:main"
 tinybox-provision = "tinybox_provision.cli:main"
+tinybox-validate = "tinybox_validation.cli:main"
 
 [tool.uv.sources]
 tinybox-button = { path = "../tinybox-button" }
 tinybox-display = { path = "../tinybox-display" }
 tinybox-hardware = { path = "../tinybox-hardware" }
 tinybox-provision = { path = "../tinybox-provision" }
+tinybox-validation = { path = "../tinybox-validation" }
 tinyturing = { path = "../tinyturing" }
 
 [tool.hatch.build.targets.wheel]

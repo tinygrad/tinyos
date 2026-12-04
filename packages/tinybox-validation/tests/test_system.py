@@ -1,0 +1,171 @@
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tinybox_validation.errors import ValidationError
+from tinybox_validation.system import (
+  _apply_memory_pattern, check_cpu_batch, validate_cpu, validate_drives,
+  validate_memory, validate_pcie,
+)
+
+
+def drive_inventory():
+  return {
+    "storage": {
+      "status": "known", "configuration_status": "known", "data_drive_count": 4,
+      "devices": [{"name": f"nvme{i}n1", "role": "data"} for i in range(4)],
+    },
+    "policy": {"raid_profile": "4x4"},
+  }
+
+
+class FakeRunner:
+  def __init__(self):
+    self.calls = []
+    self.warning = 0
+    self.journal = ""
+    self.state = "clean"
+    self.active = 4
+
+  def __call__(self, argv, **kwargs):
+    self.calls.append(argv)
+    output = ""
+    if argv[0] == "mdadm":
+      output = f"""State : {self.state}
+Active Devices : {self.active}
+Working Devices : 4
+Failed Devices : 0
+""" + "\n".join(f"{i} 8 {i} 0 active sync /dev/nvme{i}n1" for i in range(4))
+    elif argv[0] == "nvme":
+      output = json.dumps({"critical_warning": self.warning})
+    elif argv[0] == "journalctl":
+      output = self.journal
+    elif argv[0] == "blockdev":
+      output = str(64 * 4096)
+    return subprocess.CompletedProcess(argv, 0, output, "")
+
+
+class CpuMemoryTests(unittest.TestCase):
+  def test_checked_cpu_batches_and_worker_coverage(self):
+    check_cpu_batch(3, size=16)
+    result = validate_cpu(seconds=0.02, workers=2)
+    self.assertEqual(result["status"], "pass")
+    self.assertEqual(result["details"]["workers"], 2)
+    self.assertEqual(len(result["details"]["checked_rounds"]), 2)
+
+  def test_integer_checksum_failure_is_fatal(self):
+    with mock.patch("builtins.sum", return_value=0):
+      with self.assertRaisesRegex(ValidationError, "integer computation"):
+        check_cpu_batch(1, size=4)
+
+  def test_float_checksum_failure_is_fatal(self):
+    with mock.patch("tinybox_validation.system.math.fsum", return_value=0):
+      with self.assertRaisesRegex(ValidationError, "floating-point computation"):
+        check_cpu_batch(1, size=4)
+
+  def test_memory_uses_55_percent_and_four_patterns(self):
+    with tempfile.TemporaryDirectory() as temporary:
+      meminfo = Path(temporary) / "meminfo"
+      meminfo.write_text("MemTotal: 2048 kB\nMemAvailable: 1024 kB\n")
+      result = validate_memory(meminfo)
+    self.assertEqual(result["details"]["bytes"], 573440)
+    self.assertEqual(result["details"]["fraction"], 0.55)
+    self.assertEqual(len(result["details"]["patterns"]), 4)
+
+  def test_memory_checksum_mismatch_is_fatal(self):
+    with mock.patch("tinybox_validation.system._pattern_digest", return_value=b"incorrect"):
+      with self.assertRaisesRegex(ValidationError, "memory checksum mismatch"):
+        _apply_memory_pattern(bytearray(4096), b"\xff" * 512, "ones")
+
+  def test_memory_allocation_cannot_exceed_sixty_percent(self):
+    with self.assertRaisesRegex(ValidationError, "50-60%"):
+      validate_memory(fraction=0.61)
+
+
+class DriveTests(unittest.TestCase):
+  def test_no_raid_is_not_applicable_without_commands(self):
+    runner = mock.Mock()
+    result = validate_drives({"policy": {"raid_profile": "none"}}, runner=runner)
+    self.assertEqual(result["status"], "not-applicable")
+    runner.assert_not_called()
+
+  def test_array_and_every_member_get_direct_sequential_and_random_reads(self):
+    runner = FakeRunner()
+    result = validate_drives(drive_inventory(), runner=runner, read_bytes=4 * 4096, block_size=4096, random_reads=2)
+    self.assertEqual(result["status"], "pass")
+    self.assertEqual(len(result["details"]["reads"]), 5)
+    self.assertEqual(result["details"]["reads"]["/dev/md0"]["sequential_bytes"], 4 * 4096)
+    reads = [call for call in runner.calls if call[0] == "dd"]
+    self.assertEqual(len(reads), 15)
+    for call in reads:
+      self.assertIn("of=/dev/null", call)
+      self.assertIn("iflag=direct,fullblock", call)
+      self.assertFalse(any(item.startswith("of=/dev/nvme") or item == "of=/dev/md0" for item in call))
+
+  def test_degraded_array_fails_before_reads(self):
+    runner = FakeRunner()
+    runner.state = "clean, degraded"
+    with self.assertRaisesRegex(ValidationError, "unhealthy"):
+      validate_drives(drive_inventory(), runner=runner)
+    self.assertFalse(any(call[0] == "dd" for call in runner.calls))
+
+  def test_nvme_critical_warning_fails_before_reads(self):
+    runner = FakeRunner()
+    runner.warning = 1
+    with self.assertRaisesRegex(ValidationError, "critical warning"):
+      validate_drives(drive_inventory(), runner=runner)
+    self.assertFalse(any(call[0] == "dd" for call in runner.calls))
+
+  def test_kernel_io_errors_fail_before_reads(self):
+    runner = FakeRunner()
+    runner.journal = "nvme nvme0: I/O error on namespace 1"
+    with self.assertRaisesRegex(ValidationError, "kernel I/O errors"):
+      validate_drives(drive_inventory(), runner=runner)
+    self.assertFalse(any(call[0] == "dd" for call in runner.calls))
+
+
+class PcieTests(unittest.TestCase):
+  def setUp(self):
+    self.temporary = tempfile.TemporaryDirectory()
+    self.addCleanup(self.temporary.cleanup)
+    self.root = Path(self.temporary.name)
+    self.address = "0000:01:00.0"
+    self.device = self.root / self.address
+    self.device.mkdir()
+    (self.device / "current_link_width").write_text("16\n")
+    (self.device / "current_link_speed").write_text("32.0 GT/s PCIe\n")
+    (self.device / "aer_dev_correctable").write_text("RxErr 0\nBadTLP 0\n")
+    self.inventory = {"gpus": {"status": "known", "count": 1, "devices": [{"address": self.address}]}}
+    self.expectations = {"devices": {self.address: {"width": 16, "speed_gt_s": 32}}}
+
+  def test_matching_link_and_zero_aer_counters_pass(self):
+    result = validate_pcie(self.inventory, self.expectations, self.root)
+    self.assertEqual(result["status"], "pass")
+    self.assertEqual(result["details"]["links"][self.address]["width"], 16)
+    self.assertEqual(result["details"]["aer_counters"][self.address]["aer_dev_correctable"], 0)
+
+  def test_link_mismatch_is_fatal(self):
+    (self.device / "current_link_width").write_text("8\n")
+    with self.assertRaisesRegex(ValidationError, "link mismatch"):
+      validate_pcie(self.inventory, self.expectations, self.root)
+
+  def test_preexisting_aer_error_is_fatal(self):
+    (self.device / "aer_dev_correctable").write_text("RxErr 1\nBadTLP 0\n")
+    with self.assertRaisesRegex(ValidationError, "nonzero PCIe AER"):
+      validate_pcie(self.inventory, self.expectations, self.root)
+
+  def test_missing_aer_counters_are_not_a_pass(self):
+    (self.device / "aer_dev_correctable").unlink()
+    with self.assertRaisesRegex(ValidationError, "unavailable"):
+      validate_pcie(self.inventory, self.expectations, self.root)
+
+  def test_every_gpu_requires_an_explicit_expectation(self):
+    with self.assertRaisesRegex(ValidationError, "missing expected PCIe"):
+      validate_pcie(self.inventory, {"devices": {"0000:02:00.0": {"width": 16, "speed_gt_s": 32}}}, self.root)
+
+
+if __name__ == "__main__":
+  unittest.main()

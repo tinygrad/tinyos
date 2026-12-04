@@ -176,6 +176,22 @@ version = "0.1.0"
 source = { directory = "../tinybox-provision" }
 
 [[package]]
+name = "tinybox-validation"
+version = "0.1.0"
+source = { directory = "../tinybox-validation" }
+dependencies = [
+    { name = "tinygrad" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "tinygrad", git = "https://github.com/tinygrad/tinygrad.git?rev=2e5949530a5d2b31b6fe5d1da8f0eef57c06c943" }]
+
+[[package]]
+name = "tinygrad"
+version = "0.14.0"
+source = { git = "https://github.com/tinygrad/tinygrad.git?rev=2e5949530a5d2b31b6fe5d1da8f0eef57c06c943#2e5949530a5d2b31b6fe5d1da8f0eef57c06c943" }
+
+[[package]]
 name = "tinyos-runtime"
 version = "0.1.0"
 source = { editable = "." }
@@ -184,6 +200,7 @@ dependencies = [
     { name = "tinybox-display" },
     { name = "tinybox-hardware" },
     { name = "tinybox-provision" },
+    { name = "tinybox-validation" },
 ]
 
 [package.metadata]
@@ -192,6 +209,7 @@ requires-dist = [
     { name = "tinybox-display", directory = "../tinybox-display" },
     { name = "tinybox-hardware", directory = "../tinybox-hardware" },
     { name = "tinybox-provision", directory = "../tinybox-provision" },
+    { name = "tinybox-validation", directory = "../tinybox-validation" },
 ]
 
 [[package]]

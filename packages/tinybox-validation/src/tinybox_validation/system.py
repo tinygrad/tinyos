@@ -1,0 +1,313 @@
+import hashlib
+import json
+import math
+import multiprocessing
+import os
+import random
+import re
+import subprocess
+import time
+from pathlib import Path
+
+from tinybox_validation.errors import ValidationError
+
+PROFILES = {"4x1": 4, "4x4": 4, "16x1": 16}
+KERNEL_ERROR = re.compile(r"(?:\bI/O error\b|\bbuffer I/O error\b|\bblk_update_request\b|\bnvme\b.*\b(?:error|failed|failure)\b)", re.IGNORECASE)
+AER_FILES = ("aer_dev_correctable", "aer_dev_uncorrectable", "aer_dev_fatal", "aer_dev_nonfatal")
+
+def passed(**details):
+  return {"status": "pass", "details": details}
+
+def not_applicable(reason):
+  return {"status": "not-applicable", "reason": reason}
+
+def command(runner, argv, timeout=60):
+  try:
+    result = runner(argv, capture_output=True, text=True, check=False, timeout=timeout)
+  except (OSError, subprocess.TimeoutExpired) as error:
+    raise ValidationError(f"{argv[0]} failed: {error}") from error
+  output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+  if result.returncode != 0:
+    raise ValidationError(f"{argv[0]} failed: {output or f'exit {result.returncode}'}")
+  return result.stdout
+
+def check_cpu_batch(base, size=256):
+  integers = sum((i + base) * (i + base + 1) for i in range(1, size + 1))
+  expected = (
+    size * (size + 1) * (2 * size + 1) // 6
+    + (2 * base + 1) * size * (size + 1) // 2
+    + size * base * (base + 1)
+  )
+  if integers != expected:
+    raise ValidationError("integer computation checksum mismatch")
+  floating = math.fsum(math.sin((i + base) * 0.001) ** 2 + math.cos((i + base) * 0.001) ** 2 for i in range(1, size + 1))
+  if not math.isclose(floating, size, rel_tol=0, abs_tol=1e-9):
+    raise ValidationError("floating-point computation checksum mismatch")
+
+def _cpu_worker(worker, seconds, connection):
+  try:
+    deadline = time.monotonic() + seconds
+    rounds = 0
+    while time.monotonic() < deadline:
+      check_cpu_batch((worker + rounds) % 1024)
+      rounds += 1
+    connection.send((True, rounds))
+  except Exception as error:
+    connection.send((False, str(error)))
+  finally:
+    connection.close()
+
+def validate_cpu(seconds=10, workers=None):
+  if not 0 < seconds <= 300:
+    raise ValidationError("CPU validation duration must be between 0 and 300 seconds")
+  if workers is None:
+    workers = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else (os.cpu_count() or 1)
+  if not isinstance(workers, int) or isinstance(workers, bool) or workers < 1:
+    raise ValidationError("CPU worker count must be a positive integer")
+  context = multiprocessing.get_context("spawn")
+  processes, parents = [], []
+  deadline = time.monotonic() + seconds + 60
+  try:
+    for worker in range(workers):
+      parent, child = context.Pipe(duplex=False)
+      process = context.Process(target=_cpu_worker, args=(worker, seconds, child))
+      process.start()
+      child.close()
+      processes.append(process)
+      parents.append(parent)
+    for process in processes:
+      process.join(max(0, deadline - time.monotonic()))
+    if any(process.is_alive() for process in processes):
+      raise ValidationError("CPU validation timed out")
+    results = []
+    for process, parent in zip(processes, parents):
+      if process.exitcode != 0 or not parent.poll():
+        raise ValidationError(f"CPU worker exited without a checked result (exit {process.exitcode})")
+      success, value = parent.recv()
+      if not success:
+        raise ValidationError(value)
+      if not isinstance(value, int) or value < 1:
+        raise ValidationError("CPU worker completed no checked rounds")
+      results.append(value)
+  except ValidationError:
+    raise
+  except (OSError, EOFError) as error:
+    raise ValidationError(f"cannot run CPU workers: {error}") from error
+  finally:
+    for process in processes:
+      if process.is_alive():
+        process.terminate()
+    for process in processes:
+      process.join()
+    for parent in parents:
+      parent.close()
+  return passed(workers=workers, checked_rounds=results)
+
+def memory_available(path):
+  try:
+    content = Path(path).read_text(encoding="utf-8")
+  except OSError as error:
+    raise ValidationError(f"cannot read MemAvailable: {error}") from error
+  match = re.search(r"^MemAvailable:\s+(\d+)\s+kB", content, re.MULTILINE)
+  if not match or int(match.group(1)) <= 0:
+    raise ValidationError("MemAvailable is unavailable")
+  return int(match.group(1)) * 1024
+
+def _pattern_digest(pattern, size):
+  digest = hashlib.sha256()
+  for offset in range(0, size, len(pattern)):
+    digest.update(pattern[:min(len(pattern), size - offset)])
+  return digest.digest()
+
+def _apply_memory_pattern(buffer, pattern, description):
+  for offset in range(0, len(buffer), len(pattern)):
+    chunk = pattern[:min(len(pattern), len(buffer) - offset)]
+    buffer[offset:offset + len(chunk)] = chunk
+  actual = hashlib.sha256(memoryview(buffer)).digest()
+  if actual != _pattern_digest(pattern, len(buffer)):
+    raise ValidationError(f"memory checksum mismatch for {description}")
+
+def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
+  if not 0.50 <= fraction <= 0.60:
+    raise ValidationError("memory validation allocation must be 50-60% of MemAvailable")
+  size = int(memory_available(meminfo) * fraction) // 4096 * 4096
+  if size < 4096:
+    raise ValidationError("insufficient MemAvailable for bounded memory validation")
+  block_size = min(1024 * 1024, size)
+  try:
+    buffer = bytearray(size)
+    patterns = [
+      ("zeros", bytes(block_size)),
+      ("ones", b"\xff" * block_size),
+      ("alternating", b"\xaa" * block_size),
+      ("pseudorandom", random.Random(0).randbytes(block_size)),
+    ]
+    for description, pattern in patterns:
+      _apply_memory_pattern(buffer, pattern, description)
+  except MemoryError as error:
+    raise ValidationError(f"cannot allocate bounded memory buffer of {size} bytes") from error
+  return passed(bytes=size, fraction=fraction, patterns=[name for name, _ in patterns])
+
+def _detail_value(detail, name):
+  match = re.search(rf"^\s*{re.escape(name)}\s*:\s*(.+?)\s*$", detail, re.MULTILINE)
+  if not match:
+    raise ValidationError(f"mdadm detail is missing {name}")
+  return match.group(1)
+
+def _check_kernel_errors(runner):
+  output = command(runner, ["journalctl", "-k", "-b", "--no-pager", "--output=short-monotonic"], timeout=30)
+  errors = [line for line in output.splitlines() if KERNEL_ERROR.search(line)]
+  if errors:
+    raise ValidationError("kernel I/O errors: " + " | ".join(errors[:5]))
+
+def _read_only_checks(runner, path, read_bytes, block_size, random_reads):
+  try:
+    size = int(command(runner, ["blockdev", "--getsize64", path], timeout=15).strip())
+  except ValueError as error:
+    raise ValidationError(f"invalid block device size for {path}") from error
+  if size < block_size or read_bytes < block_size:
+    raise ValidationError(f"block device is too small for aligned reads: {path}")
+  sequential = min(read_bytes // block_size, size // block_size)
+  command(runner, [
+    "dd", f"if={path}", "of=/dev/null", "iflag=direct,fullblock",
+    f"bs={block_size}", "skip=0", f"count={sequential}", "status=none",
+  ], timeout=120)
+  generator = random.Random(path)
+  for _ in range(random_reads):
+    skip = generator.randrange(size // block_size)
+    command(runner, [
+      "dd", f"if={path}", "of=/dev/null", "iflag=direct,fullblock",
+      f"bs={block_size}", f"skip={skip}", "count=1", "status=none",
+    ], timeout=120)
+  return {"sequential_bytes": sequential * block_size, "random_reads": random_reads, "block_size": block_size}
+
+def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
+  profile = inventory.get("policy", {}).get("raid_profile")
+  if profile == "none":
+    return not_applicable("no RAID array is configured")
+  if profile not in PROFILES:
+    raise ValidationError(f"RAID profile cannot be validated: {profile}")
+  storage = inventory.get("storage", {})
+  if storage.get("status") != "known" or storage.get("configuration_status") != "known":
+    raise ValidationError("storage inventory is incomplete or unsupported")
+  devices = sorted((device for device in storage.get("devices", []) if device.get("role") == "data"), key=lambda device: device.get("name", ""))
+  if storage.get("data_drive_count") != PROFILES[profile] or len(devices) != PROFILES[profile]:
+    raise ValidationError(f"expected {PROFILES[profile]} RAID members for {profile}")
+  if any(not device.get("name") for device in devices) or len({device["name"] for device in devices}) != len(devices):
+    raise ValidationError("RAID member names are missing or ambiguous")
+  members = [f"/dev/{device['name']}" for device in devices]
+  detail = command(runner, ["mdadm", "--detail", "/dev/md0"])
+  state = _detail_value(detail, "State").lower()
+  if "degraded" in state or not any(value in state for value in ("clean", "active")):
+    raise ValidationError(f"RAID array is unhealthy: {state}")
+  for name, expected in (("Active Devices", len(members)), ("Working Devices", len(members)), ("Failed Devices", 0)):
+    try:
+      actual = int(_detail_value(detail, name))
+    except ValueError as error:
+      raise ValidationError(f"invalid mdadm {name} value") from error
+    if actual != expected:
+      raise ValidationError(f"RAID {name.lower()} is {actual}, expected {expected}")
+  detail_tokens = set(detail.split())
+  missing = [path for path in members if path not in detail_tokens]
+  if missing:
+    raise ValidationError(f"RAID members are missing: {', '.join(missing)}")
+  for path in members:
+    try:
+      smart = json.loads(command(runner, ["nvme", "smart-log", "--output-format=json", path], timeout=30))
+      warning = smart["critical_warning"]
+      warning = int(warning, 0) if isinstance(warning, str) else int(warning)
+    except (ValueError, KeyError, TypeError) as error:
+      raise ValidationError(f"invalid NVMe SMART data for {path}") from error
+    if warning != 0:
+      raise ValidationError(f"NVMe critical warning is nonzero for {path}: {warning}")
+  _check_kernel_errors(runner)
+  reads = {}
+  for path in ["/dev/md0", *members]:
+    reads[path] = _read_only_checks(runner, path, read_bytes, block_size, random_reads)
+  _check_kernel_errors(runner)
+  return passed(array="/dev/md0", members=members, reads=reads, kernel_io_errors=0)
+
+def _pcie_expectations(value):
+  if not isinstance(value, dict) or not isinstance(value.get("devices"), dict) or not value["devices"]:
+    raise ValidationError("PCIe expectations must contain at least one device")
+  result = {}
+  for address, expected in value["devices"].items():
+    normalized = address.lower()
+    if not re.fullmatch(r"(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", normalized):
+      raise ValidationError(f"invalid PCI address in expectations: {address}")
+    if normalized in result or not isinstance(expected, dict):
+      raise ValidationError(f"invalid or duplicate PCI expectation: {address}")
+    width, speed = expected.get("width"), expected.get("speed_gt_s")
+    if not isinstance(width, int) or isinstance(width, bool) or width not in {1, 2, 4, 8, 16}:
+      raise ValidationError(f"invalid expected PCIe width for {address}")
+    if not isinstance(speed, (int, float)) or isinstance(speed, bool) or not math.isfinite(speed) or speed <= 0:
+      raise ValidationError(f"invalid expected PCIe speed for {address}")
+    result[normalized] = {"width": width, "speed_gt_s": float(speed)}
+  return result
+
+def _aer_counters(sysfs):
+  counters = {}
+  try:
+    devices = sorted(sysfs.iterdir())
+  except OSError as error:
+    raise ValidationError(f"cannot scan PCI devices: {error}") from error
+  for device in devices:
+    if not device.is_dir():
+      continue
+    values = {}
+    for name in AER_FILES:
+      path = device / name
+      if not path.exists():
+        continue
+      try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+      except OSError as error:
+        raise ValidationError(f"cannot read PCIe AER counters: {path}") from error
+      numbers = []
+      for line in lines:
+        match = re.search(r"(\d+)\s*$", line)
+        if match:
+          numbers.append(int(match.group(1)))
+      if not numbers:
+        raise ValidationError(f"malformed PCIe AER counters: {path}")
+      values[name] = sum(numbers)
+      if any(numbers):
+        raise ValidationError(f"nonzero PCIe AER counter on {device.name} in {name}")
+    if values:
+      counters[device.name] = values
+  if not counters:
+    raise ValidationError("PCIe AER counters are unavailable")
+  return counters
+
+def validate_pcie(inventory, expectations, sysfs="/sys/bus/pci/devices"):
+  expected = _pcie_expectations(expectations)
+  gpus = inventory.get("gpus", {})
+  if gpus.get("status") not in {"known", "none"}:
+    raise ValidationError("GPU inventory is incomplete or unsupported")
+  if gpus.get("status") == "known":
+    addresses = [device.get("address", "").lower() for device in gpus.get("devices", [])]
+    if len(addresses) != gpus.get("count") or len(set(addresses)) != len(addresses) or any(not address for address in addresses):
+      raise ValidationError("GPU PCI addresses are incomplete or ambiguous")
+    missing = sorted(set(addresses) - set(expected))
+    if missing:
+      raise ValidationError(f"missing expected PCIe configuration for GPUs: {', '.join(missing)}")
+  root = Path(sysfs)
+  links = {}
+  for address, requirement in expected.items():
+    device = root / address
+    try:
+      width = int((device / "current_link_width").read_text(encoding="utf-8").strip())
+      speed_text = (device / "current_link_speed").read_text(encoding="utf-8").strip()
+    except (OSError, ValueError) as error:
+      raise ValidationError(f"cannot read negotiated PCIe link for {address}: {error}") from error
+    match = re.search(r"(\d+(?:\.\d+)?)\s*GT/s", speed_text)
+    if not match:
+      raise ValidationError(f"invalid negotiated PCIe speed for {address}: {speed_text}")
+    speed = float(match.group(1))
+    if width != requirement["width"] or speed != requirement["speed_gt_s"]:
+      raise ValidationError(
+        f"PCIe link mismatch for {address}: negotiated x{width} at {speed} GT/s, "
+        f"expected x{requirement['width']} at {requirement['speed_gt_s']} GT/s"
+      )
+    links[address] = {"width": width, "speed_gt_s": speed}
+  return passed(links=links, aer_counters=_aer_counters(root))

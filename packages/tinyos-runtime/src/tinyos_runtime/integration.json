@@ -6,6 +6,7 @@
     "tinybox-display",
     "tinybox-hardware",
     "tinybox-provision",
+    "tinybox-validation",
     "tinyturing"
   ],
   "units": [

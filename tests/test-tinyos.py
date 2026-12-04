@@ -75,6 +75,11 @@ test "$partition_size" -gt "{expected_min}"
 test "$filesystem_size" -gt "{expected_min}"
 nix --version
 nix store ping
+test "$(jq -r '.schema_version' /run/tinybox/hardware.json)" = 2
+test "$(jq -r '.storage.status' /run/tinybox/hardware.json)" = none
+test "$(jq -r '.storage.boot_device' /run/tinybox/hardware.json)" = vda
+test "$(jq -r '.status.display' /run/tinybox/hardware.json)" = none
+jq -c '{{schema_version,status,unknown_fields,unsupported_fields,policy}}' /run/tinybox/hardware.json
 test "$(systemctl is-enabled tinybox-provision.service)" = enabled
 test "$(systemctl show tinybox-provision.service --property=ActiveState --value)" = inactive
 test "$(systemctl show tinybox-provision.service --property=Result --value)" = success
