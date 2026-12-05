@@ -135,6 +135,25 @@ class RaidTests(unittest.TestCase):
     self.assertEqual(plan.action, "recreate")
     self.assertEqual(plan.array_path, "/dev/md0")
 
+  def test_force_allows_unrelated_md127(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    entries.append({"name": "md127", "path": "/dev/md127", "type": "raid0", "children": [{"name": "sda"}]})
+    self.assertEqual(plan_raid(value, entries, force=True).array_path, "/dev/md0")
+
+  def test_force_allows_degraded_matching_array(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    entries.append(entries[-1]["children"].pop())
+    self.assertEqual(plan_raid(value, entries, force=True).array_path, "/dev/md0")
+
+  def test_force_rejects_md0_with_extra_member(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    entries[-1]["children"].append({"name": "sda"})
+    with self.assertRaisesRegex(ProvisionError, "unexpected or ambiguous RAID state"):
+      plan_raid(value, entries, force=True)
+
   def test_conflicting_duplicate_disk_rows_fail(self):
     value = inventory()
     entries = array_entries(value, ["/raid"])

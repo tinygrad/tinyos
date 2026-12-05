@@ -129,16 +129,24 @@ def plan_raid(inventory, blockdevices, force=False):
       raise ProvisionError("raw disk configuration must not contain RAID arrays")
     return RaidPlan("raw", profile, names)
   if force:
-    if len(arrays) > 1:
+    expected = set(names)
+    targets = [array for array in arrays if expected.intersection({child.get("name") for child in array.get("children") or []})]
+    if len(targets) > 1:
       raise ProvisionError("unexpected or ambiguous RAID state")
-    if arrays:
-      array = arrays[0]
-      if {child.get("name") for child in array.get("children") or []} != set(names) or array.get("type") != "raid0":
+    if targets:
+      array = targets[0]
+      path = array.get("path") or f"/dev/{array['name']}"
+      members = {child.get("name") for child in array.get("children") or []}
+      if not members <= expected or array.get("type") != "raid0":
+        raise ProvisionError("unexpected or ambiguous RAID state")
+      if path != "/dev/md0" and any((candidate.get("path") or f"/dev/{candidate['name']}") == "/dev/md0" for candidate in arrays):
         raise ProvisionError("unexpected or ambiguous RAID state")
       points = mountpoints(array)
       if any(point != "/raid" for point in points):
         raise ProvisionError("matching RAID array has an unexpected mountpoint")
-      return RaidPlan("recreate", profile, names, array.get("path") or f"/dev/{array['name']}", array.get("uuid"), points)
+      return RaidPlan("recreate", profile, names, path, array.get("uuid"), points)
+    if any((array.get("path") or f"/dev/{array['name']}") == "/dev/md0" for array in arrays):
+      raise ProvisionError("unexpected or ambiguous RAID state")
   if arrays:
     matches = [entry for entry in arrays if {child.get("name") for child in entry.get("children") or []} == set(names)]
     if len(arrays) != 1 or len(matches) != 1:
