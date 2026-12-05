@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import time
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -262,8 +263,18 @@ def execute_raid(plan, inventory, runner, fstab_path="/etc/fstab", mountpoint_pa
     ], timeout=120)
     command(runner, ["mkfs.ext4", "-F", "/dev/md0"], timeout=300)
     command(runner, ["udevadm", "settle"], timeout=120)
-    plan = inspect_raid(inventory, runner)
-    if plan.action != "configure":
-      raise ProvisionError("RAID creation did not produce the expected ext4 array")
+    deadline = time.monotonic() + 120
+    last_error = None
+    while True:
+      try:
+        plan = inspect_raid(inventory, runner)
+        if plan.action == "configure":
+          break
+        last_error = ProvisionError("RAID creation did not produce the expected ext4 array")
+      except ProvisionError as error:
+        last_error = error
+      if time.monotonic() >= deadline:
+        raise last_error
+      time.sleep(1)
   ensure_mount(plan, runner, fstab_path, mountpoint_path, replace=recreate)
   return "recreated" if recreate else ("created" if created else "configured")

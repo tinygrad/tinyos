@@ -235,6 +235,21 @@ class RaidTests(unittest.TestCase):
     with self.assertRaisesRegex(ProvisionError, "disagrees"):
       plan_raid(value, [])
 
+  def test_post_create_waits_for_array_registration(self):
+    value = inventory()
+    plan = plan_raid(value, blank_entries(value))
+    first = {"value": True}
+    class SettlingRunner(FakeRunner):
+      def __call__(self, argv, **kwargs):
+        if argv[0] == "lsblk" and first["value"]:
+          first["value"] = False
+          self.calls.append(argv)
+          return subprocess.CompletedProcess(argv, 0, json.dumps({"blockdevices": blank_entries(value)}), "")
+        return super().__call__(argv, **kwargs)
+    runner = SettlingRunner(array_entries(value))
+    self.assertEqual(execute_raid(plan, value, runner, self.fstab, self.mountpoint), "created")
+    self.assertGreaterEqual(len([call for call in runner.calls if call[0] == "lsblk"]), 2)
+
   def test_creation_sequences_commands_and_reconciles_mount(self):
     value = inventory()
     plan = plan_raid(value, blank_entries(value))
