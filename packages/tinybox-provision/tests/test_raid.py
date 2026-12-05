@@ -127,6 +127,24 @@ class RaidTests(unittest.TestCase):
     with self.assertRaisesRegex(ProvisionError, "must not contain RAID arrays"):
       plan_raid(value, array_entries(value))
 
+  def test_duplicate_lsblk_array_rows_do_not_block_recreate(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    entries.append(entries[-1])
+    plan = plan_raid(value, entries, force=True)
+    self.assertEqual(plan.action, "recreate")
+    self.assertEqual(plan.array_path, "/dev/md0")
+
+  def test_conflicting_duplicate_disk_rows_fail(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    entries.append(entries[-1])
+    entries[-1] = dict(entries[-1])
+    entries[-1]["children"] = [dict(child) for child in entries[-1]["children"]]
+    entries[-1]["children"][0]["serial"] = "CONFLICT"
+    with self.assertRaisesRegex(ProvisionError, "conflicting duplicate block device"):
+      plan_raid(value, entries, force=True)
+
   def test_force_recreates_matching_array_and_replaces_fstab_uuid(self):
     value = inventory()
     plan = plan_raid(value, array_entries(value, ["/raid"]), force=True)

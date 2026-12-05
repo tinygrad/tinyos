@@ -80,8 +80,12 @@ def expected_storage(inventory):
 def validate_disk_identities(storage, devices, entries):
   by_name = {}
   for entry in entries:
+    if entry.get("type") != "disk":
+      continue
     if entry.get("name") in by_name:
-      raise ProvisionError(f"duplicate block device name: {entry.get('name')}")
+      if by_name[entry["name"]] != entry:
+        raise ProvisionError(f"conflicting duplicate block device name: {entry.get('name')}")
+      continue
     by_name[entry.get("name")] = entry
   result = {}
   for device in devices:
@@ -115,7 +119,11 @@ def plan_raid(inventory, blockdevices, force=False):
   entries = list(flatten(blockdevices))
   disks = validate_disk_identities(inventory["storage"], devices, entries)
   names = [device["name"] for device in devices]
-  arrays = [entry for entry in entries if is_array(entry)]
+  arrays_by_path = {}
+  for entry in entries:
+    if is_array(entry):
+      arrays_by_path[entry.get("path") or f"/dev/{entry['name']}"] = entry
+  arrays = list(arrays_by_path.values())
   if profile in RAW_PROFILES:
     if arrays:
       raise ProvisionError("raw disk configuration must not contain RAID arrays")
