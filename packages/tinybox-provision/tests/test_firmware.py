@@ -26,12 +26,12 @@ class FirmwareTests(unittest.TestCase):
     self.assertEqual(summary, {"status": "complete", "firmware": {"bmc": "current", "bios": "current"}})
     self.assertEqual(runner.call_count, 2)
 
-  def test_staged_bios_restarts_via_bmc(self):
-    runner = mock.Mock(side_effect=[result(0, "bmc updated to 10.11.00"), result(75, "bios update staged"), result(0, "GracefulShutdown requested")])
+  def test_staged_bios_returns_restart_required(self):
+    runner = mock.Mock(side_effect=[result(0, "bmc updated to 10.11.00"), result(75, "bios update staged")])
     summary = update_firmware(self.inventory, runner)
     self.assertEqual(summary["status"], "restart required")
     self.assertEqual(summary["firmware"], {"bmc": "updated", "bios": "staged"})
-    self.assertIn("restart-via-bmc.sh", runner.call_args_list[2].args[0][1])
+    self.assertEqual(runner.call_count, 2)
 
   def test_bios_failure_does_not_restart(self):
     runner = mock.Mock(side_effect=[result(0, "bmc updated"), result(2, "flash did not apply")])
@@ -39,10 +39,6 @@ class FirmwareTests(unittest.TestCase):
       update_firmware(self.inventory, runner)
     self.assertEqual(runner.call_count, 2)
 
-  def test_restart_failure_is_fatal(self):
-    runner = mock.Mock(side_effect=[result(0, "bmc updated"), result(75, "staged"), result(1, "reset failed")])
-    with self.assertRaisesRegex(ProvisionError, "reset failed"):
-      update_firmware(self.inventory, runner)
 
   def test_unsupported_board_fails_closed(self):
     runner = mock.Mock()
@@ -77,7 +73,7 @@ class FirmwareTests(unittest.TestCase):
 
   def test_firmware_flow_uses_external_credentials(self):
     root = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware"
-    for name in ("update-bmc.sh", "update-bios.sh", "restart-via-bmc.sh"):
+    for name in ("update-bmc.sh", "update-bios.sh"):
       content = (root / name).read_text()
       self.assertIn('${TINYBOX_BMC_PASSWORD:-nimda}', content)
       self.assertNotIn("/root/.bmc_password", content)
@@ -85,53 +81,13 @@ class FirmwareTests(unittest.TestCase):
     bmc = (root / "update-bmc.sh").read_text()
     bios = (root / "update-bios.sh").read_text()
     self.assertIn("applying external bmc credentials before bmc update", bmc)
-    restart = (root / "restart-via-bmc.sh").read_text()
-    self.assertIn("wait_after_action", restart)
-    self.assertNotIn("PowerState", restart)
-    self.assertIn('"$rc" == "202"', restart)
-    self.assertIn("request_power_action GracefulShutdown", restart)
-    self.assertIn("request_power_action ForceOff", restart)
-    self.assertNotIn("GracefulRestart", restart)
-    self.assertIn("power_on_after_flash", bios)
-    self.assertIn("maintenance/fwupdate", bios)
+    self.assertIn("'{\"action\":3}'", bios)
+    self.assertNotIn("'{\"action\":1}'", bios)
+    self.assertNotIn("power_on_after_flash", bios)
     self.assertLess(bmc.index("applying external bmc credentials before bmc update"), bmc.index("redfish/v1/UpdateService"))
     self.assertIn('ipmitool user set password 2 "$temporary_password"', bios)
 
 
-  def test_shutdown_timeout_falls_back_and_fails_if_still_running(self):
-    script = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware/restart-via-bmc.sh"
-    with tempfile.TemporaryDirectory() as directory:
-      root = Path(directory)
-      actions = root / "actions"
-      (root / "curl").write_text("""#!/usr/bin/env bash
-url=""
-data=""
-code_mode=0
-while [[ $# -gt 0 ]]; do
-  if [[ "$1" == "-d" ]]; then data="$2"; shift 2
-  elif [[ "$1" == "-w" ]]; then code_mode=1; shift 2
-  elif [[ "$1" == "-o" || "$1" == "-u" || "$1" == "-H" || "$1" == "-X" || "$1" == "-skm" ]]; then shift 2
-  elif [[ "$1" == -* ]]; then shift
-  else url="$1"; shift; fi
-done
-if [[ "$url" == *"/Actions/ComputerSystem.Reset" ]]; then
-  echo "$data" >> "$POWER_ACTION_LOG"
-  echo 202
-elif [[ "$url" == *"/redfish/v1/Systems" ]]; then
-  if [[ "$code_mode" == "1" ]]; then echo 200; else echo '{"Members":[{"@odata.id":"/redfish/v1/Systems/Self"}]}'; fi
-fi
-""")
-      (root / "ipmitool").write_text("#!/usr/bin/env bash\necho 'IP Address : 0.0.0.0'\n")
-      (root / "ethtool").write_text("#!/usr/bin/env bash\nexit 1\n")
-      (root / "ip").write_text("#!/usr/bin/env bash\nexit 0\n")
-      (root / "sleep").write_text("#!/usr/bin/env bash\nexit 0\n")
-      for name in ("curl", "ipmitool", "ethtool", "ip", "sleep"):
-        (root / name).chmod(0o755)
-      env = {**__import__("os").environ, "PATH": f"{root}:{__import__('os').environ['PATH']}", "POWER_ACTION_LOG": str(actions)}
-      completed = subprocess.run(["bash", str(script)], capture_output=True, text=True, check=False, timeout=10, env=env)
-      self.assertEqual(completed.returncode, 1, completed.stdout + completed.stderr)
-      self.assertEqual(actions.read_text().splitlines(), ['{"ResetType":"GracefulShutdown"}', '{"ResetType":"ForceOff"}'])
-      self.assertIn("ForceOff was accepted but the host is still running", completed.stdout)
 
   def test_scripts_use_verified_local_images(self):
     root = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware"

@@ -88,7 +88,6 @@ def update_firmware(inventory, runner=subprocess.run, download=False, downloader
     "bios": "current" if "already up to date" in bios_output else "staged",
   }
   if bios_code == 75:
-    _run_required("restart-via-bmc.sh", runner, firmware_dir, stream)
     return {"status": "restart required", "firmware": firmware}
   firmware["bios"] = "updated" if firmware["bios"] == "staged" else firmware["bios"]
   return {"status": "complete", "firmware": firmware}

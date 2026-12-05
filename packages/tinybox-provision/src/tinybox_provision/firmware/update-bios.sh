@@ -168,8 +168,7 @@ echo "flashing $ima"
 
 
 # upload -> configuration {"action":2} (preserve bios configuration)
-# -> upgrade {"action":1} (flash after manually shutdown server)
-# the bmc then waits for the host to power off, flashes, and powers it back on
+# -> upgrade {"action":3} (BMC shuts down, flashes, and powers the host back on)
 
 # log in and capture the session cookies and csrf token. the gui cgi layer
 # can take longer than redfish to start after a bmc reboot, so retry
@@ -218,41 +217,33 @@ if ! echo "$resp" | grep -qE '"(cc|ok)"[ :]*0|"response"[ :]*1'; then
   exit 2
 fi
 
-# preserve the bios configuration, then stage the update to flash after the
-# host shuts down instead of letting an immediate flash cut power mid boot
+# Preserve configuration, then let the BMC own shutdown, flashing, and power-on.
 echo "setting preserve bios configuration"
 resp="$(curl -sk -X POST -H "X-CSRFTOKEN: $csrf" -H "Cookie: $cookie" \
   -H "Content-Type: text/plain;charset=UTF-8" -d '{"action":2}' \
   "https://$bmc_ip/$api_prefix/maintenance/BIOS/configuration")"
 echo "$resp"
-echo "staging update for flash on host shutdown"
-resp="$(curl -sk -X POST -H "X-CSRFTOKEN: $csrf" -H "Cookie: $cookie" \
-  -H "Content-Type: text/plain;charset=UTF-8" -d '{"action":1}' \
-  "https://$bmc_ip/$api_prefix/maintenance/BIOS/upgrade")"
-echo "$resp"
 
-# confirm the bmc has fully registered the staged upload and will power the
-# host back on after flashing. the local script cannot send power-on while off.
-echo "verifying staged bios update"
-update_state="$(curl -sk -H "X-CSRFTOKEN: $csrf" -H "Cookie: $cookie" \
-  "https://$bmc_ip/$api_prefix/maintenance/fwupdate")"
-echo "$update_state"
-flags="$(echo "$update_state" | jq -r '.flag // 0')"
-action="$(echo "$update_state" | jq -r '.action // 0')"
-if [[ "$action" != "1" ]] || (( (flags & 2) == 0 || (flags & 256) == 0 )); then
-  echo "bmc did not arm the bios update for host power off"
-  exit 2
-fi
-power_status="$(curl -sk -H "X-CSRFTOKEN: $csrf" -H "Cookie: $cookie" \
-  "https://$bmc_ip/api/chassis-status")"
-echo "$power_status"
-if [[ "$(echo "$power_status" | jq -r '.power_on_after_flash // 0')" != "1" ]]; then
-  echo "bmc will not power on the host after flashing; refusing to shut down"
-  exit 2
-fi
-
-# completion is verified by the bios version check after the bmc flashes and
-# powers the host back on. the caller must verify a real power-off transition.
+# The upload is complete at this point. Action 3 may shut down the host before
+# the HTTP response arrives, so tolerate a disconnect after the request starts.
 touch "$stamp"
-echo "bios update staged and armed, host power off required for the flash"
+sync
+echo "starting bmc-managed host shutdown and bios flash"
+resp="$(curl -skm 15 -X POST -H "X-CSRFTOKEN: $csrf" -H "Cookie: $cookie" \
+  -H "Content-Type: text/plain;charset=UTF-8" -d '{"action":3}' \
+  "https://$bmc_ip/$api_prefix/maintenance/BIOS/upgrade")"
+curl_rc=$?
+if [[ -n "$resp" ]]; then
+  echo "$resp"
+  if ! echo "$resp" | grep -qE '"(cc|ok)"[ :]*0|"response"[ :]*1'; then
+    echo "bmc rejected bmc-managed bios update"
+    exit 2
+  fi
+fi
+if [[ "$curl_rc" -ne 0 ]]; then
+  echo "connection ended during bmc-managed shutdown; this is expected when the host powers off"
+fi
+
+# Completion is verified by the BIOS version check after the BMC powers the host
+# back on. No separate power action is sent by this host-side script.
 exit 75
