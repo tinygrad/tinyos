@@ -102,7 +102,7 @@ class RaidTests(unittest.TestCase):
   def test_unexpected_array_fails_closed(self):
     value = inventory()
     entries = blank_entries(value)
-    entries.append({"name": "md0", "path": "/dev/md0", "type": "raid0", "fstype": "ext4", "uuid": "OTHER", "mountpoints": [], "children": []})
+    entries.append({"name": "md0", "path": "/dev/md0", "type": "raid0", "fstype": "ext4", "uuid": "OTHER", "mountpoints": [], "children": [{"name": "otherdisk"}]})
     with self.assertRaisesRegex(ProvisionError, "use --force to recreate"):
       plan_raid(value, entries)
 
@@ -171,6 +171,14 @@ class RaidTests(unittest.TestCase):
     entries.extend(array["children"])
     array["children"] = []
     self.assertEqual(plan_raid(value, entries, force=True).array_path, "/dev/md0")
+
+  def test_empty_stopped_md0_is_treated_as_absent(self):
+    value = inventory()
+    entries = array_entries(value)
+    array = entries[-1]
+    removed = array["children"].pop()
+    entries.append(removed)
+    self.assertEqual(plan_raid(value, entries).action, "create")
 
   def test_degraded_normal_layout_suggests_force(self):
     value = inventory()

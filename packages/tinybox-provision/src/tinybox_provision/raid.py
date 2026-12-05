@@ -154,6 +154,8 @@ def plan_raid(inventory, blockdevices, force=False):
       return RaidPlan("recreate", profile, names, path, array.get("uuid"), points)
     if any((array.get("path") or f"/dev/{array['name']}") == "/dev/md0" for array in arrays):
       raise ambiguous_raid_state(arrays, names)
+  if arrays and all(not (array.get("children") or []) for array in arrays):
+    arrays = []
   if arrays:
     matches = [entry for entry in arrays if {child.get("name") for child in entry.get("children") or []} == set(names)]
     if len(arrays) != 1 or len(matches) != 1:
