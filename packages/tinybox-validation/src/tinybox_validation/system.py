@@ -379,6 +379,19 @@ def _aer_counters(sysfs):
     raise ValidationError("PCIe AER counters are unavailable")
   return counters
 
+def _read_pcie_link(address, sysfs):
+  device = Path(sysfs) / address
+  try:
+    width = int((device / "current_link_width").read_text(encoding="utf-8").strip())
+    speed_text = (device / "current_link_speed").read_text(encoding="utf-8").strip()
+  except (OSError, ValueError) as error:
+    raise ValidationError(f"cannot read negotiated PCIe link for {address}: {error}") from error
+  match = re.search(r"(\d+(?:\.\d+)?)\s*GT/s", speed_text)
+  if not match:
+    raise ValidationError(f"invalid negotiated PCIe speed for {address}: {speed_text}")
+  return width, float(match.group(1))
+
+
 def validate_pcie(inventory, expectations=None, sysfs="/sys/bus/pci/devices"):
   expected = _pcie_expectations(expectations) if expectations is not None else _derived_pcie_expectations(inventory)
   expectation_source = "explicit" if expectations is not None else "platform-policy"
@@ -395,16 +408,7 @@ def validate_pcie(inventory, expectations=None, sysfs="/sys/bus/pci/devices"):
   root = Path(sysfs)
   links = {}
   for address, requirement in expected.items():
-    device = root / address
-    try:
-      width = int((device / "current_link_width").read_text(encoding="utf-8").strip())
-      speed_text = (device / "current_link_speed").read_text(encoding="utf-8").strip()
-    except (OSError, ValueError) as error:
-      raise ValidationError(f"cannot read negotiated PCIe link for {address}: {error}") from error
-    match = re.search(r"(\d+(?:\.\d+)?)\s*GT/s", speed_text)
-    if not match:
-      raise ValidationError(f"invalid negotiated PCIe speed for {address}: {speed_text}")
-    speed = float(match.group(1))
+    width, speed = _read_pcie_link(address, root)
     if width != requirement["width"] or speed != requirement["speed_gt_s"]:
       raise ValidationError(
         f"PCIe link mismatch for {address}: negotiated x{width} at {speed} GT/s, "

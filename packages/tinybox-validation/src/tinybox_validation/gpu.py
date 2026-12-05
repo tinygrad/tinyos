@@ -1,23 +1,65 @@
 import math
+import time
 
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.system import not_applicable, passed
+from tinybox_validation.system import _derived_pcie_expectations, not_applicable, passed
 
 BACKENDS = {"rocm": "AMD", "cuda": "NV"}
 MAX_MATRIX_SIZE = 6144
-MAX_COPY_BYTES = 16 * 1024 * 1024
+MAX_COPY_BYTES = 256 * 1024 * 1024
+DEFAULT_COPY_BYTES = MAX_COPY_BYTES
+PERFORMANCE_LIMITS = {
+  "9070xt": {"minimum_tflops": 10.0},
+  "r9700": {"minimum_tflops": 10.0},
+}
+PCIE_PER_LANE_GB_S = {2.5: 0.25, 5.0: 0.5, 8.0: 1.0, 16.0: 2.0, 32.0: 4.0, 64.0: 8.0}
+LINK_BANDWIDTH_FRACTION = 0.625
 
-def _tinygrad_validation(backend, expected_count, matrix_size, burn_rounds, copy_bytes):
+def _validate_limit(value, name):
+  if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0:
+    raise ValidationError(f"{name} must be a finite nonnegative number")
+
+def _elapsed_seconds(clock, started):
+  elapsed = clock() - started
+  if not math.isfinite(elapsed) or elapsed <= 0:
+    raise ValidationError("invalid GPU timing measurement")
+  return elapsed
+
+def _pattern(Tensor, elements, dtype, device):
+  return Tensor.arange(256, dtype=dtype).to(device).repeat(elements // 256).realize()
+
+def _link_bandwidth_floor(inventory):
+  requirements = _derived_pcie_expectations(inventory)
+  policies = {(item["width"], item["speed_gt_s"]) for item in requirements.values()}
+  if len(policies) != 1:
+    raise ValidationError("mixed PCIe link configurations are not supported for bandwidth validation")
+  width, speed = policies.pop()
+  if speed not in PCIE_PER_LANE_GB_S:
+    raise ValidationError(f"unsupported PCIe link speed for bandwidth validation: {speed} GT/s")
+  return width * PCIE_PER_LANE_GB_S[speed] * LINK_BANDWIDTH_FRACTION
+
+def _tinygrad_validation(
+  backend, expected_count, matrix_size, burn_rounds, copy_bytes,
+  minimum_tflops=0.0, minimum_bandwidth_gb_s=0.0, clock=None,
+):
+  _validate_limit(minimum_tflops, "minimum_tflops")
+  _validate_limit(minimum_bandwidth_gb_s, "minimum_bandwidth_gb_s")
+  if expected_count < 2 and minimum_bandwidth_gb_s > 0:
+    raise ValidationError("GPU bandwidth validation requires at least two GPUs")
   try:
     from tinygrad import Device, Tensor, TinyJit, dtypes
   except ImportError as error:
     raise ValidationError(f"the preinstalled tinygrad validation dependency is unavailable: {error}") from error
+  clock = clock or time.perf_counter
   devices = tuple(f"{backend}:{index}" for index in range(expected_count))
   runtime_count = Device[backend].count()
   if runtime_count != expected_count:
     raise ValidationError(f"tinygrad sees {runtime_count} {backend} GPUs, inventory requires {expected_count}")
   first = Tensor.ones(expected_count, matrix_size, matrix_size, dtype=dtypes.half).shard(devices=devices, axis=0).contiguous()
-  second = (Tensor.ones(expected_count, matrix_size, matrix_size, dtype=dtypes.half) / matrix_size).shard(devices=devices, axis=0).contiguous()
+  second = (
+    Tensor.eye(matrix_size, dtype=dtypes.half).reshape(1, matrix_size, matrix_size)
+    .expand(expected_count, matrix_size, matrix_size) * 2
+  ).shard(devices=devices, axis=0).contiguous().clone()
 
   @TinyJit
   def burn(left, right):
@@ -26,33 +68,80 @@ def _tinygrad_validation(backend, expected_count, matrix_size, burn_rounds, copy
       output = output @ right
     return output
 
+  # Cover initialization, capture, and the first replay/link before timing.
+  for _ in range(3):
+    output = burn(first, second).realize()
+    for device in devices:
+      Device[device].synchronize()
+    del output
+
+  burn_seconds = 0.0
   for _ in range(burn_rounds):
-    output = burn(first, second)
-    error = float((output - 1).abs().max().item())
+    started = clock()
+    output = burn(first, second).realize()
+    for device in devices:
+      Device[device].synchronize()
+    burn_seconds += _elapsed_seconds(clock, started)
+    # CapturedJit reuses its return buffer, so verify this round before the
+    # next invocation can overwrite it. Eight scale-by-two matmuls give 256.
+    error = float((output - 256).abs().max().item())
     if not math.isfinite(error) or error > 0.02:
       raise ValidationError(f"gpuburn result check failed: maximum error {error}")
-  del first, second, output
+    del output
+  flops = 8 * burn_rounds * 2 * matrix_size**3
+  tflops = flops / burn_seconds / 1e12
+  if tflops < minimum_tflops:
+    raise ValidationError(f"GPU compute rate {tflops:.2f} TFLOPS/s per GPU is below the required {minimum_tflops:.2f} TFLOPS/s")
+  del first, second
 
   elements = copy_bytes // 4
-  sources = [
-    Tensor.full((elements,), float(index + 1), dtype=dtypes.float32, device=device).realize()
-    for index, device in enumerate(devices)
-  ]
+  patterns = [_pattern(Tensor, elements, dtypes.float32, device) for device in devices]
   copies = 0
-  for source_index, source in enumerate(sources):
-    for destination in devices:
-      if destination == devices[source_index]:
+  bandwidth = {}
+  for source_index, source in enumerate(patterns):
+    tag = float((source_index + 1) * 1000)
+    tagged_source = (source + tag).realize()
+    for destination_index, destination in enumerate(devices):
+      if destination_index == source_index:
         continue
-      copied = source.to(destination).realize()
+      expected = patterns[destination_index] + tag
+      # Prime with a different negative payload, then time only the checked
+      # source-tagged copy, excluding result readback.
+      copied = (tagged_source * -1).to(destination).realize()
       Device[destination].synchronize()
-      error = float((copied - (source_index + 1)).abs().max().item())
+      del copied
+      started = clock()
+      copied = tagged_source.to(destination).realize()
+      Device[destination].synchronize()
+      elapsed = _elapsed_seconds(clock, started)
+      rate = copy_bytes / elapsed / 1e9
+      bandwidth[f"{devices[source_index]}->{destination}"] = round(rate, 3)
+      error = float((copied - expected).abs().max().item())
       if not math.isfinite(error) or error != 0:
         raise ValidationError(f"Tensor.to copy check failed from {devices[source_index]} to {destination}: {error}")
+      if rate < minimum_bandwidth_gb_s:
+        raise ValidationError(
+          f"GPU bandwidth {rate:.2f} GB/s from {devices[source_index]} to {destination} "
+          f"is below the required {minimum_bandwidth_gb_s:.2f} GB/s"
+        )
       copies += 1
       del copied
-  return {"runtime_count": runtime_count, "burn_rounds": burn_rounds, "matrix_size": matrix_size, "copy_pairs": copies, "copy_bytes": copy_bytes}
+  return {
+    "runtime_count": runtime_count,
+    "burn_rounds": burn_rounds,
+    "matrix_size": matrix_size,
+    "burn_flops_per_gpu": flops,
+    "burn_seconds": round(burn_seconds, 6),
+    "tflops_per_gpu": round(tflops, 3),
+    "aggregate_tflops": round(tflops * expected_count, 3),
+    "minimum_tflops": minimum_tflops,
+    "copy_pairs": copies,
+    "copy_bytes": copy_bytes,
+    "bandwidth_gb_s": bandwidth,
+    "minimum_bandwidth_gb_s": minimum_bandwidth_gb_s,
+  }
 
-def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=MAX_COPY_BYTES):
+def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=DEFAULT_COPY_BYTES):
   gpus = inventory.get("gpus", {})
   if gpus.get("status") == "none":
     if gpus.get("count") != 0:
@@ -63,6 +152,12 @@ def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, b
   count = gpus.get("count")
   if not isinstance(count, int) or isinstance(count, bool) or count < 1 or len(gpus.get("devices", [])) != count:
     raise ValidationError("GPU inventory count is invalid")
+  if count < 2:
+    raise ValidationError("GPU bandwidth validation requires at least two GPUs")
+  model = gpus.get("model")
+  if model not in PERFORMANCE_LIMITS:
+    raise ValidationError(f"no GPU performance policy for model: {model}")
+  limits = PERFORMANCE_LIMITS[model]
   backend = BACKENDS.get(inventory.get("policy", {}).get("gpu_stack"))
   if backend is None:
     raise ValidationError("no tinygrad backend is defined for the inventoried GPU stack")
@@ -72,11 +167,12 @@ def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, b
     raise ValidationError("gpuburn rounds must be between 1 and 16")
   if not isinstance(copy_bytes, int) or isinstance(copy_bytes, bool) or not 4096 <= copy_bytes <= MAX_COPY_BYTES or copy_bytes % 4096:
     raise ValidationError(f"GPU copy buffers must be aligned and between 4096 and {MAX_COPY_BYTES} bytes")
+  minimum_bandwidth = _link_bandwidth_floor(inventory)
   implementation = implementation or _tinygrad_validation
   try:
-    details = implementation(backend, count, matrix_size, burn_rounds, copy_bytes)
+    details = implementation(backend, count, matrix_size, burn_rounds, copy_bytes, minimum_bandwidth_gb_s=minimum_bandwidth, **limits)
   except ValidationError:
     raise
   except Exception as error:
     raise ValidationError(f"GPU validation failed: {type(error).__name__}: {error}") from error
-  return passed(backend=backend, **details)
+  return passed(backend=backend, model=model, **details)
