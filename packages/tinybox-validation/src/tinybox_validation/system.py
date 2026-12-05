@@ -218,13 +218,21 @@ def validate_disks(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024
   return passed(members=members, reads=reads, kernel_io_errors=0)
 
 
+def _mounted_array_path(runner):
+  source = command(runner, ["findmnt", "-n", "-o", "SOURCE", "/raid"], timeout=15).strip()
+  if not re.fullmatch(r"/dev/md[0-9]+", source):
+    raise ValidationError(f"unexpected /raid mount source: {source or 'none'}")
+  return source
+
+
 def validate_raid(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
   profile, members = _data_members(inventory)
   if profile in RAW_PROFILES:
     return not_applicable("raw disk configuration; no mdadm array")
   if not members:
     return not_applicable("no RAID array is configured")
-  detail = command(runner, ["mdadm", "--detail", "/dev/md0"])
+  array_path = _mounted_array_path(runner)
+  detail = command(runner, ["mdadm", "--detail", array_path])
   state = _detail_value(detail, "State").lower()
   if "degraded" in state or not any(value in state for value in ("clean", "active")):
     raise ValidationError(f"RAID array is unhealthy: {state}")
@@ -240,9 +248,9 @@ def validate_raid(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024,
   if missing:
     raise ValidationError(f"RAID members are missing: {', '.join(missing)}")
   _check_kernel_errors(runner)
-  reads = {"/dev/md0": _read_only_checks(runner, "/dev/md0", read_bytes, block_size, random_reads)}
+  reads = {array_path: _read_only_checks(runner, array_path, read_bytes, block_size, random_reads)}
   _check_kernel_errors(runner)
-  return passed(array="/dev/md0", members=members, reads=reads, kernel_io_errors=0)
+  return passed(array=array_path, members=members, reads=reads, kernel_io_errors=0)
 
 def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
   profile = inventory.get("policy", {}).get("raid_profile")
@@ -261,7 +269,8 @@ def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 102
   members = [f"/dev/{device['name']}" for device in devices]
   if profile in RAW_PROFILES:
     return validate_disks(inventory, runner, read_bytes, block_size, random_reads)
-  detail = command(runner, ["mdadm", "--detail", "/dev/md0"])
+  array_path = _mounted_array_path(runner)
+  detail = command(runner, ["mdadm", "--detail", array_path])
   state = _detail_value(detail, "State").lower()
   if "degraded" in state or not any(value in state for value in ("clean", "active")):
     raise ValidationError(f"RAID array is unhealthy: {state}")
@@ -287,10 +296,10 @@ def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 102
       raise ValidationError(f"NVMe critical warning is nonzero for {path}: {warning}")
   _check_kernel_errors(runner)
   reads = {}
-  for path in ["/dev/md0", *members]:
+  for path in [array_path, *members]:
     reads[path] = _read_only_checks(runner, path, read_bytes, block_size, random_reads)
   _check_kernel_errors(runner)
-  return passed(array="/dev/md0", members=members, reads=reads, kernel_io_errors=0)
+  return passed(array=array_path, members=members, reads=reads, kernel_io_errors=0)
 
 def _derived_pcie_expectations(inventory):
   if inventory.get("status", {}).get("platform") != "known":

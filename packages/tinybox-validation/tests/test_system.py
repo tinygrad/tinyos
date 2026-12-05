@@ -29,11 +29,14 @@ class FakeRunner:
     self.journal = ""
     self.state = "clean"
     self.active = 4
+    self.array_path = "/dev/md0"
 
   def __call__(self, argv, **kwargs):
     self.calls.append(argv)
     output = ""
-    if argv[0] == "mdadm":
+    if argv[0] == "findmnt":
+      output = self.array_path
+    elif argv[0] == "mdadm":
       output = f"""State : {self.state}
 Active Devices : {self.active}
 Working Devices : 4
@@ -113,6 +116,18 @@ class DriveTests(unittest.TestCase):
     self.assertEqual(result["status"], "pass")
     self.assertEqual(list(result["details"]["reads"]), ["/dev/md0"])
     self.assertEqual(len([call for call in runner.calls if call[0] == "dd"]), 3)
+
+  def test_kernel_assigned_md127_is_used_for_array_checks(self):
+    for validator in (validate_raid, validate_drives):
+      with self.subTest(validator=validator.__name__):
+        runner = FakeRunner()
+        runner.array_path = "/dev/md127"
+        result = validator(drive_inventory(), runner=runner, read_bytes=4 * 4096, block_size=4096, random_reads=2)
+        self.assertEqual(result["status"], "pass")
+        self.assertEqual(result["details"]["array"], "/dev/md127")
+        self.assertIn("/dev/md127", result["details"]["reads"])
+        self.assertIn(["mdadm", "--detail", "/dev/md127"], runner.calls)
+        self.assertNotIn(["mdadm", "--detail", "/dev/md0"], runner.calls)
 
   def test_16x1_raid_component_is_not_applicable_without_commands(self):
     value = {"policy": {"raid_profile": "16x1"}, "storage": {"status": "known", "configuration_status": "known", "data_drive_count": 16, "devices": [{"name": f"nvme{i}n1", "role": "data"} for i in range(16)]}}
