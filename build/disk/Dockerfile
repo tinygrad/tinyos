@@ -6,6 +6,7 @@ RUN apt-get update && apt-get install -yq --no-install-recommends \
     dosfstools \
     kpartx \
     e2fsprogs \
+    libcap2-bin \
     systemd-repart \
     util-linux && \
     rm -rf /var/lib/apt/lists/*

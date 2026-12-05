@@ -76,5 +76,12 @@ COPY build/rootfs/stages/50-finalize/ /tmp/tinyos/stages/50-finalize/
 RUN GIT_HASH="${GIT_HASH}" UBUNTU_BASE_VERSION="${UBUNTU_BASE_VERSION}" \
     IMAGE_VERSION="${IMAGE_VERSION}" bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/50-finalize
 
+FROM tinyos-rootfs AS tinyos-archive
+# Docker filesystem exports discard xattrs. Preserve them inside an archive
+# instead; the single archive file does not need metadata of its own.
+RUN getcap /usr/bin/ping | grep -q 'cap_net_raw=ep' && \
+    tar --numeric-owner --xattrs --xattrs-include='*' --acls --one-file-system \
+    --exclude='./rootfs.tar' -cpf /rootfs.tar -C / .
+
 FROM scratch AS tinyos-export
-COPY --from=tinyos-rootfs / /
+COPY --from=tinyos-archive /rootfs.tar /rootfs.tar

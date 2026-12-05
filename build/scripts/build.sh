@@ -83,7 +83,7 @@ build_rootfs() {
     --build-arg "TINYOS_GIT_REPOSITORY=$TINYOS_GIT_REPOSITORY" \
     --build-arg "TINYOS_GIT_BRANCH=$TINYOS_GIT_BRANCH" \
     --build-arg "TINYOS_GIT_COMMIT=$SOURCE_COMMIT" \
-    --output "type=tar,dest=$RESULT/rootfs.tar" \
+    --output "type=local,dest=$RESULT" \
     "$ROOT"
 }
 

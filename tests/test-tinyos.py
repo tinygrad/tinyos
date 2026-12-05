@@ -73,6 +73,7 @@ partition_size=$(blockdev --getsize64 "$root_source")
 filesystem_size=$(df -B1 --output=size / | tail -n 1)
 test "$partition_size" -gt "{expected_min}"
 test "$filesystem_size" -gt "{expected_min}"
+grep -qw iommu=pt /proc/cmdline
 nix --version
 nix store ping
 test "$(jq -r '.schema_version' /run/tinybox/hardware.json)" = 2
@@ -101,6 +102,9 @@ echo TINYOS_BOOT_"OK"
 """
       child.sendline("sudo -n bash -c " + shlex.quote(checks))
       child.expect("TINYOS_BOOT_OK", timeout=60)
+      child.expect(r"tiny@tinybox:.*\$ ")
+      child.sendline("getcap /usr/bin/ping | grep -q 'cap_net_raw=ep' && ping -c 1 -W 2 127.0.0.1 && echo UNPRIVILEGED_PING_\"OK\"")
+      child.expect("UNPRIVILEGED_PING_OK", timeout=30)
       child.expect(r"tiny@tinybox:.*\$ ")
       child.sendline("sudo -n tinybox-firstsetup-revert")
       child.expect("First-login setup state restored.", timeout=60)

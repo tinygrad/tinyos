@@ -10,11 +10,25 @@ ESP_IMAGE="$WORK/esp.img"
 prepare_rootfs() {
   rm -rf "$WORK"
   mkdir -p "$ROOTFS_TREE" "$REPO/result"
-  tar --numeric-owner --xattrs --acls -xf "$REPO/result/rootfs.tar" -C "$ROOTFS_TREE"
+  tar --numeric-owner --xattrs --xattrs-include='*' --acls -xf "$REPO/result/rootfs.tar" -C "$ROOTFS_TREE"
   cp -a "$REPO/build/disk/overlay/." "$ROOTFS_TREE/"
   ln -sfn /run/systemd/resolve/stub-resolv.conf "$ROOTFS_TREE/etc/resolv.conf"
   rm -f "$ROOTFS_TREE/etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service"
   rm -rf "$ROOTFS_TREE/usr/lib/tinyos"
+}
+
+verify_rootfs_metadata() {
+  if ! getcap "$ROOTFS_TREE/usr/bin/ping" | grep -q 'cap_net_raw=ep'; then
+    echo "rootfs archive did not preserve /usr/bin/ping cap_net_raw=ep" >&2
+    return 1
+  fi
+}
+
+verify_image_metadata() {
+  if ! debugfs -R 'ea_list /usr/bin/ping' "$ROOTFS_IMAGE" 2>/dev/null | grep -q 'security.capability'; then
+    echo "ext4 image did not preserve /usr/bin/ping security.capability" >&2
+    return 1
+  fi
 }
 
 create_filesystems() {
@@ -44,7 +58,9 @@ publish_disk() {
 
 main() {
   prepare_rootfs
+  verify_rootfs_metadata
   create_filesystems
+  verify_image_metadata
   create_disk
   publish_disk
 }
