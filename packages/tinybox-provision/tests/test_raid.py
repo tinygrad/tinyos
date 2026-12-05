@@ -103,7 +103,7 @@ class RaidTests(unittest.TestCase):
     value = inventory()
     entries = blank_entries(value)
     entries.append({"name": "md0", "path": "/dev/md0", "type": "raid0", "fstype": "ext4", "uuid": "OTHER", "mountpoints": [], "children": []})
-    with self.assertRaisesRegex(ProvisionError, "unexpected or ambiguous"):
+    with self.assertRaisesRegex(ProvisionError, "use --force to recreate"):
       plan_raid(value, entries)
 
   def test_factory_observed_mismatch_fails_closed(self):
@@ -163,6 +163,33 @@ class RaidTests(unittest.TestCase):
     entries[-1]["children"][0]["serial"] = "CONFLICT"
     with self.assertRaisesRegex(ProvisionError, "conflicting duplicate block device"):
       plan_raid(value, entries, force=True)
+
+  def test_force_allows_empty_stopped_md0(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    array = entries[-1]
+    entries.extend(array["children"])
+    array["children"] = []
+    self.assertEqual(plan_raid(value, entries, force=True).array_path, "/dev/md0")
+
+  def test_degraded_normal_layout_suggests_force(self):
+    value = inventory()
+    entries = array_entries(value, ["/raid"])
+    array = entries[-1]
+    entries.extend(array["children"])
+    array["children"] = []
+    with self.assertRaisesRegex(ProvisionError, "use --force to recreate"):
+      plan_raid(value, entries)
+
+  def test_force_allows_nonblank_data_disks(self):
+    value = inventory()
+    entries = blank_entries(value)
+    entries[1]["fstype"] = "linux_raid_member"
+    plan = plan_raid(value, entries, force=True)
+    self.assertEqual(plan.action, "recreate")
+    runner = FakeRunner(array_entries(value))
+    self.assertEqual(execute_raid(plan, value, runner, self.fstab, self.mountpoint), "recreated")
+    self.assertTrue(any(call[0] == "wipefs" for call in runner.calls))
 
   def test_force_recreates_matching_array_and_replaces_fstab_uuid(self):
     value = inventory()
