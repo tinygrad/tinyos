@@ -19,8 +19,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
 FROM ubuntu-base AS firmware
 ARG BMC_FIRMWARE_FILE
 ARG BIOS_FIRMWARE_FILE
-COPY build/downloads/$BMC_FIRMWARE_FILE /tmp/tinyos/firmware/bmc.zip
-COPY build/downloads/$BIOS_FIRMWARE_FILE /tmp/tinyos/firmware/bios.zip
+COPY build/downloads/$BMC_FIRMWARE_FILE /tmp/tinyos/firmware/bmc.ima
+COPY build/downloads/$BIOS_FIRMWARE_FILE /tmp/tinyos/firmware/bios.rom
 COPY build/rootfs/stages/02-firmware/ /tmp/tinyos/stages/02-firmware/
 RUN bash /tmp/tinyos/run-stage.sh /tmp/tinyos/stages/02-firmware
 

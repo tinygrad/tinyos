@@ -8,8 +8,9 @@ temporary_password="${TINYBOX_BMC_PASSWORD:-nimda}"
 board="$(dmidecode -s baseboard-product-name | tr -d '[:space:]')"
 case "$board" in
   GENOAD24QM32-2L2T/BCM)
-    target="10.11.00"
-    ima="$firmware_dir/GENOAD24QM32-2L2T-BCM_10.11.00.ima"
+    target="10.11.01"
+    ima="$firmware_dir/GENOAD24QM32-2L2T-BCM_10.11.01.ima"
+    image_sha256="7c196f6cc57d558acf5d60148bf1abc447b3982779728e0399ec07222383880c"
     ;;
   *)
     echo "unsupported board '$board' for BMC update"
@@ -17,7 +18,11 @@ case "$board" in
     ;;
 esac
 if [[ ! -s "$ima" ]]; then
-  echo "pinned BMC firmware image is missing: $ima (use 'tinybox-provision firmware --download')"
+  echo "pinned custom BMC firmware image is missing: $ima (install it in TINYBOX_FIRMWARE_DIR)"
+  exit 2
+fi
+if ! echo "$image_sha256  $ima" | sha256sum --check --status; then
+  echo "custom BMC firmware checksum mismatch: $ima"
   exit 2
 fi
 
@@ -25,17 +30,15 @@ fi
 function norm_ver() { echo "$1" | awk -F. '{printf "%d.%d", $1 + 0, $2 + 0}'; }
 target_norm="$(norm_ver "$target")"
 
-current="$(ipmitool bmc info 2>/dev/null | awk -F: '/Firmware Revision/{gsub(/ /, "", $2); print $2}')"
-if [[ -z "$current" ]]; then
+current_ipmi="$(ipmitool bmc info 2>/dev/null | awk -F: '/Firmware Revision/{gsub(/ /, "", $2); print $2}')"
+if [[ -z "$current_ipmi" ]]; then
   echo "could not read current bmc version"
   exit 1
 fi
-current_norm="$(norm_ver "$current")"
-echo "board=$board current=$current target=$target"
-
-# already at or newer than the target
-if [[ "$current_norm" == "$target_norm" ]] || [[ "$(printf '%s\n%s\n' "$target_norm" "$current_norm" | sort -V | head -n1)" == "$target_norm" ]]; then
-  echo "bmc already up to date"
+current_norm="$(norm_ver "$current_ipmi")"
+# A newer major.minor is unambiguous and needs no credentials or web access.
+if [[ "$current_norm" != "$target_norm" ]] && [[ "$(printf '%s\n%s\n' "$target_norm" "$current_norm" | sort -V | head -n1)" == "$target_norm" ]]; then
+  echo "bmc already up to date ($current_ipmi)"
   exit 0
 fi
 
@@ -100,40 +103,67 @@ if [[ -z "$bmc_ip" ]]; then
   exit 1
 fi
 
-# Establish the externally known credential through local IPMI before using
-# Redfish or the AMI web API for the BMC update itself.
-echo "applying external bmc credentials before bmc update"
-if ! password_output="$(ipmitool user set password 2 "$temporary_password" 2>&1)"; then
-  if [[ "$password_output" != *"0x19"* ]]; then
-    echo "failed to apply external bmc credentials through ipmitool"
-    exit 1
-  fi
-fi
-
-# pick working credentials
-password=""
+# Try existing credentials before changing anything. If the major.minor already
+# matches, failed authentication leaves the patch version ambiguous; fail closed
+# rather than changing a password on what may be a no-op run.
 candidates=("$temporary_password")
 if [[ "$temporary_password" != "admin" ]]; then
   candidates+=("admin")
 fi
-for candidate in "${candidates[@]}"; do
-  code=$(curl -skm 5 -o /dev/null -w "%{http_code}" -u "admin:$candidate" "https://$bmc_ip/redfish/v1/Managers")
-  if [[ "$code" == "200" ]]; then
-    password="$candidate"
-    echo "logged in to bmc"
-    break
-  else
+function select_working_credential() {
+  password=""
+  for candidate in "${candidates[@]}"; do
+    code=$(curl -skm 5 -o /dev/null -w "%{http_code}" -u "admin:$candidate" "https://$bmc_ip/redfish/v1/Managers")
+    if [[ "$code" == "200" ]]; then
+      password="$candidate"
+      echo "logged in to bmc"
+      return
+    fi
     echo "credential candidate failed with http $code"
+  done
+}
+select_working_credential
+
+# An older major.minor definitely needs the update, so only this path may
+# establish the externally known firmware credential through local IPMI.
+if [[ -z "$password" && "$current_norm" != "$target_norm" ]]; then
+  echo "applying external bmc credentials before bmc update"
+  if ! password_output="$(ipmitool user set password 2 "$temporary_password" 2>&1)"; then
+    if [[ "$password_output" != *"0x19"* ]]; then
+      echo "failed to apply external bmc credentials through ipmitool"
+      exit 1
+    fi
   fi
-done
+  select_working_credential
+fi
 if [[ -z "$password" ]]; then
-  echo "no working bmc credentials, response was:"
-  curl -skm 5 -i -u "admin:admin" "https://$bmc_ip/redfish/v1/Managers" | head -c 1000
-  echo
+  if [[ "$current_norm" == "$target_norm" ]]; then
+    echo "could not read full bmc version with existing credentials; refusing to change credentials on a possible no-op"
+  else
+    echo "no working bmc credentials"
+  fi
   exit 1
 fi
 
-# use a verified local image; downloads are explicit through firmware --download
+if [[ "$current_norm" == "$target_norm" ]]; then
+  # IPMI reports only major.minor. Redfish exposes the full patch version,
+  # which is required to distinguish 10.11.00 from 10.11.01.
+  current="$(curl -skm 10 -u "admin:$password" "https://$bmc_ip/redfish/v1/UpdateService/FirmwareInventory/BMC" | jq -r '.Version // empty')"
+  if [[ -z "$current" ]]; then
+    echo "could not read full bmc version through redfish"
+    exit 1
+  fi
+  echo "board=$board current=$current target=$target"
+
+  if [[ "$current" == "$target" ]] || [[ "$(printf '%s\n%s\n' "$target" "$current" | sort -V | head -n1)" == "$target" ]]; then
+    echo "bmc already up to date"
+    exit 0
+  fi
+else
+  echo "board=$board current=$current_ipmi target=$target"
+fi
+
+# use a verified local custom image
 http_pid=""
 trap 'if [[ -n "$http_pid" ]]; then kill "$http_pid" 2>/dev/null; fi' EXIT
 echo "flashing $ima"
@@ -238,7 +268,6 @@ for _ in $(seq 1 90); do
 done
 
 if [[ "$(norm_ver "$new_version")" == "$target_norm" ]]; then
-  echo "bmc updated to $new_version"
   # the flash may reset accounts; use the externally known firmware credential
   echo "applying external bmc credentials after bmc update"
   ipmitool user set password 2 "$temporary_password" || true
@@ -290,6 +319,19 @@ if [[ "$(norm_ver "$new_version")" == "$target_norm" ]]; then
     echo "bmc flashed but redfish did not come back with working credentials"
     exit 2
   fi
+  new_full_version=""
+  for _ in $(seq 1 12); do
+    new_full_version="$(curl -skm 10 -u "admin:$password" "https://$web_ip/redfish/v1/UpdateService/FirmwareInventory/BMC" | jq -r '.Version // empty')"
+    if [[ "$new_full_version" == "$target" ]]; then
+      break
+    fi
+    sleep 10
+  done
+  if [[ "$new_full_version" != "$target" ]]; then
+    echo "bmc came back at '$new_full_version', expected '$target'"
+    exit 2
+  fi
+  echo "bmc updated to $new_full_version"
   exit 0
 else
   echo "bmc came back at '$new_version', expected '$target'"

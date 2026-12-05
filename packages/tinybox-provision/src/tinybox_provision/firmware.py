@@ -1,15 +1,16 @@
+import json
 import os
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
-from tinybox_provision.download import download_firmware
 from tinybox_provision.errors import ProvisionError
 
 SUPPORTED_BOARD = "GENOAD24QM32-2L2T/BCM"
 SCRIPTS = Path(__file__).with_name("firmware")
 DEFAULT_FIRMWARE_DIR = Path("/usr/share/tinybox/firmware")
+POLICY_PATH = SCRIPTS / "policy.json"
 
 def _environment(firmware_dir):
   return {**os.environ, "TINYBOX_FIRMWARE_DIR": str(firmware_dir)}
@@ -70,17 +71,23 @@ def _run_required(name, runner, firmware_dir, stream=False, allow=()):
     detail = output.splitlines()[-1] if output else f"exit {code}"
     raise ProvisionError(f"{name} failed: {detail}")
   return code, output
+def _cleanup_firmware(firmware_dir):
+  try:
+    policy = json.loads(POLICY_PATH.read_text(encoding="utf-8"))
+    for name in ("bmc", "bios"):
+      (firmware_dir / policy[name]["image"]).unlink(missing_ok=True)
+    if firmware_dir == DEFAULT_FIRMWARE_DIR:
+      (firmware_dir / "manifest.json").unlink(missing_ok=True)
+  except (OSError, ValueError) as error:
+    raise ProvisionError(f"firmware update completed but image cleanup failed: {error}") from error
 
-def update_firmware(inventory, runner=subprocess.run, download=False, downloader=None, firmware_dir=None, stream=False):
+def update_firmware(inventory, runner=subprocess.run, firmware_dir=None, stream=False):
   if inventory.get("platform") != "g5" or inventory.get("motherboard") != SUPPORTED_BOARD:
     raise ProvisionError("no firmware policy for this motherboard")
-  if download:
-    if downloader is not None:
-      firmware_dir = downloader()
-    else:
-      progress = (lambda message: print(message, file=sys.stderr, flush=True)) if stream else None
-      firmware_dir = download_firmware(progress=progress)
-  firmware_dir = Path(firmware_dir) if firmware_dir is not None else DEFAULT_FIRMWARE_DIR
+  if firmware_dir is None:
+    firmware_dir = Path(os.environ.get("TINYBOX_FIRMWARE_DIR", DEFAULT_FIRMWARE_DIR))
+  else:
+    firmware_dir = Path(firmware_dir)
   _, bmc_output = _run_required("update-bmc.sh", runner, firmware_dir, stream)
   bios_code, bios_output = _run_required("update-bios.sh", runner, firmware_dir, stream, allow=(75,))
   firmware = {
@@ -90,4 +97,5 @@ def update_firmware(inventory, runner=subprocess.run, download=False, downloader
   if bios_code == 75:
     return {"status": "restart required", "firmware": firmware}
   firmware["bios"] = "updated" if firmware["bios"] == "staged" else firmware["bios"]
+  _cleanup_firmware(firmware_dir)
   return {"status": "complete", "firmware": firmware}

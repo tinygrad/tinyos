@@ -23,21 +23,19 @@ download_base() {
   echo "$UBUNTU_BASE_SHA256  $path" | sha256sum --check
 }
 
-download_verified() {
-  local url="$1" path="$2" expected="$3"
-  if [ -f "$path" ] && echo "$expected  $path" | sha256sum --check --status; then
-    return
+verify_firmware_file() {
+  local name="$1" expected="$2"
+  local path="$ROOT/build/downloads/$name"
+  if ! echo "$expected  $path" | sha256sum --check --status; then
+    echo "Missing or invalid custom firmware: $path" >&2
+    echo "Copy the pinned custom image into build/downloads before building." >&2
+    return 1
   fi
-  rm -f "$path"
-  echo "Downloading $url"
-  curl --fail --location --continue-at - --retry 8 --retry-all-errors \
-    --output "$path" "$url"
-  echo "$expected  $path" | sha256sum --check
 }
 
-download_firmware() {
-  download_verified "$BMC_FIRMWARE_URL" "$ROOT/build/downloads/$BMC_FIRMWARE_FILE" "$BMC_FIRMWARE_SHA256"
-  download_verified "$BIOS_FIRMWARE_URL" "$ROOT/build/downloads/$BIOS_FIRMWARE_FILE" "$BIOS_FIRMWARE_SHA256"
+verify_firmware() {
+  verify_firmware_file "$BMC_FIRMWARE_FILE" "$BMC_FIRMWARE_SHA256"
+  verify_firmware_file "$BIOS_FIRMWARE_FILE" "$BIOS_FIRMWARE_SHA256"
 }
 
 resolve_source() {
@@ -65,7 +63,7 @@ resolve_source() {
 build_rootfs() {
   resolve_source
   download_base
-  download_firmware
+  verify_firmware
   rm -f "$RESULT/rootfs.tar"
   docker buildx build \
     --file "$ROOT/build/rootfs/Dockerfile" \

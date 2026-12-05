@@ -10,8 +10,9 @@ temporary_password="${TINYBOX_BMC_PASSWORD:-nimda}"
 board="$(dmidecode -s baseboard-product-name | tr -d '[:space:]')"
 case "$board" in
   GENOAD24QM32-2L2T/BCM)
-    target="10.08"
-    ima="$firmware_dir/GENOAD24QM32-2L2T_BCM_10.08.ROM"
+    target="10.08.TY01"
+    ima="$firmware_dir/GENOAD24QM32-2L2T_BCM_10.08.TY01.ROM"
+    image_sha256="9a1d8f63264cec74348cbc59783aef976abda458d029eb4bccb48ffa49bd0487"
     min_bmc="10.11.00"
     ;;
   *)
@@ -20,30 +21,43 @@ case "$board" in
     ;;
 esac
 if [[ ! -s "$ima" ]]; then
-  echo "pinned BIOS firmware image is missing: $ima (use 'tinybox-provision firmware --download')"
+  echo "pinned custom BIOS firmware image is missing: $ima (install it in TINYBOX_FIRMWARE_DIR)"
+  exit 2
+fi
+if ! echo "$image_sha256  $ima" | sha256sum --check --status; then
+  echo "custom BIOS firmware checksum mismatch: $ima"
   exit 2
 fi
 
-# normalize firmware versions to major.minor without leading zeros for comparison,
-# stripping vendor letters since dmidecode may report e.g. L3.42
+# normalize BMC versions to major.minor for the ASRock SOP minimum check
 function norm_ver() { echo "$1" | tr -cd '0-9.' | awk -F. '{printf "%d.%d", $1 + 0, $2 + 0}'; }
-target_norm="$(norm_ver "$target")"
 
 current="$(dmidecode -s bios-version | tr -d '[:space:]')"
 if [[ -z "$current" ]]; then
   echo "could not read current bios version"
   exit 1
 fi
-current_norm="$(norm_ver "$current")"
-echo "board=$board current=$current target=$target"
+# Preserve a numeric BIOS version and optional customization suffix while
+# accepting vendor prefixes such as L10.08. Reject placeholders rather than
+# allowing them to sort as newer than the target.
+if [[ "$current" =~ ([0-9]+[.][0-9]+([.][A-Za-z]+[0-9]+)?) ]]; then
+  current_version="${BASH_REMATCH[1]}"
+else
+  echo "unrecognized current bios version '$current'"
+  exit 1
+fi
+echo "board=$board current=$current version=$current_version target=$target"
 
 # the bios version only changes after a host reboot, so a flash leaves a marker
 # behind. if we come back still not at the target, the flash did not apply
-stamp=/var/lib/tinybox/bios-flash-pending
-mkdir -p /var/lib/tinybox
+state_dir="${TINYBOX_STATE_DIR:-/var/lib/tinybox}"
+stamp="$state_dir/bios-flash-pending"
+mkdir -p "$state_dir"
 
 
-if [[ "$current_norm" == "$target_norm" ]] || [[ "$(printf '%s\n%s\n' "$target_norm" "$current_norm" | sort -V | head -n1)" == "$target_norm" ]]; then
+# Compare the complete version, including the customization suffix. In
+# particular, stock 10.08 must not be mistaken for custom 10.08.TY01.
+if [[ "$current_version" == "$target" ]] || [[ "$(printf '%s\n%s\n' "$target" "$current_version" | sort -V | head -n1)" == "$target" ]]; then
   echo "bios already up to date"
   rm -f "$stamp"
   exit 0
@@ -161,13 +175,13 @@ if [[ -z "$password" ]]; then
   exit 1
 fi
 
-# use a verified local image; downloads are explicit through firmware --download
+# use a verified local custom image
 http_pid=""
 trap 'if [[ -n "$http_pid" ]]; then kill "$http_pid" 2>/dev/null; fi' EXIT
 echo "flashing $ima"
 
 
-# upload -> configuration {"action":2} (preserve bios configuration)
+# upload -> configuration {"action":4} (do not preserve BIOS configuration)
 # -> upgrade {"action":3} (BMC shuts down, flashes, and powers the host back on)
 
 # log in and capture the session cookies and csrf token. the gui cgi layer
@@ -217,12 +231,17 @@ if ! echo "$resp" | grep -qE '"(cc|ok)"[ :]*0|"response"[ :]*1'; then
   exit 2
 fi
 
-# Preserve configuration, then let the BMC own shutdown, flashing, and power-on.
-echo "setting preserve bios configuration"
+# Reset BIOS configuration to defaults, then let the BMC own shutdown,
+# flashing, and power-on.
+echo "setting bios configuration to defaults (not preserved)"
 resp="$(curl -sk -X POST -H "X-CSRFTOKEN: $csrf" -H "Cookie: $cookie" \
-  -H "Content-Type: text/plain;charset=UTF-8" -d '{"action":2}' \
+  -H "Content-Type: text/plain;charset=UTF-8" -d '{"action":4}' \
   "https://$bmc_ip/$api_prefix/maintenance/BIOS/configuration")"
 echo "$resp"
+if ! echo "$resp" | grep -qE '"(cc|ok)"[ :]*0|"response"[ :]*1'; then
+  echo "bmc rejected non-preserve bios configuration"
+  exit 2
+fi
 
 # The upload is complete at this point. Action 3 may shut down the host before
 # the HTTP response arrives, so tolerate a disconnect after the request starts.
