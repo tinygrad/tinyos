@@ -18,6 +18,7 @@ class Fixture:
     self.root = Path(self.temporary.name)
     self.factory = self.root / "factory.json"
     self.lshw = {"id": "core", "product": None, "children": [{"id": "memory", "children": []}]}
+    self.dmidecode_memory = None
     self.board = board
     if board is not None:
       self.lshw["children"].insert(0, {"id": "motherboard", "product": board})
@@ -69,6 +70,8 @@ class Fixture:
     self.factory.write_text(json.dumps(value))
 
   def command(self, argv, timeout=10):
+    if argv == ["dmidecode", "-t", "memory"]:
+      return self.dmidecode_memory
     if argv == ["dmidecode", "-s", "baseboard-product-name"]:
       return self.board + "\n" if self.board is not None else None
     if argv == ["lshw", "-json"]:
@@ -258,6 +261,22 @@ class HardwareTest(unittest.TestCase):
       self.assertEqual(len(shlex.split(value)), 1)
     self.assertEqual([path.name for path in output.iterdir()], ["hardware.json", "machine.env"])
 
+
+  def test_dmidecode_memory_type_fallback(self):
+    self.fixture.set_memory([(32, "DIMM"), (32, "DIMM")])
+    self.fixture.dmidecode_memory = "Memory Device\nType: DDR5\n"
+    inventory = self.fixture.detect()
+    self.assertEqual(inventory["memory"]["type"], "DDR5")
+    self.assertEqual(inventory["memory"]["capacity_gb"], 64)
+    self.assertEqual(inventory["memory"]["dimm_count"], 2)
+
+  def test_non_string_memory_metadata_uses_dmidecode_fallback(self):
+    self.fixture.set_memory([(32, 5), (32, "DIMM")])
+    self.fixture.lshw["children"][-1]["children"][0]["description"] = {"invalid": "DDR4"}
+    self.fixture.dmidecode_memory = "Memory Device\nType: DDR5\n"
+    inventory = self.fixture.detect()
+    self.assertEqual(inventory["memory"]["type"], "DDR5")
+    self.assertEqual([module["type"] for module in inventory["memory"]["modules"]], ["DDR5", "DDR5"])
 
 if __name__ == "__main__":
   unittest.main()

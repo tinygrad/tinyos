@@ -55,8 +55,15 @@ def lshw_nodes(command):
     return {}
   return {node["id"]: node for node in walk(data) if "id" in node}
 
-def collect_memory(nodes):
+def memory_types_from_dmidecode(command):
+  output = command(["dmidecode", "-t", "memory"])
+  if not output:
+    return []
+  return [match.upper() for match in re.findall(r"^\s*Type:\s*(DDR[345])\b", output, re.MULTILINE | re.IGNORECASE)]
+
+def collect_memory(nodes, command):
   modules = []
+  fallback_types = memory_types_from_dmidecode(command)
   incomplete = False
   for index, module in enumerate(nodes.get("memory", {}).get("children", []), 1):
     size = module.get("size")
@@ -64,9 +71,21 @@ def collect_memory(nodes):
       incomplete = True
       continue
     memory_type = module.get("type")
-    if not memory_type:
-      match = re.search(r"DDR[345]", module.get("description", ""), re.IGNORECASE)
+    if not isinstance(memory_type, str):
+      memory_type = None
+    if memory_type is None or not re.fullmatch(r"DDR[345]", memory_type, re.IGNORECASE):
+      description = module.get("description", "")
+      if not isinstance(description, str):
+        description = ""
+      match = re.search(r"DDR[345]", description, re.IGNORECASE)
       memory_type = match.group(0).upper() if match else None
+    else:
+      memory_type = memory_type.upper()
+    if not memory_type:
+      if index <= len(fallback_types):
+        memory_type = fallback_types[index - 1]
+      elif len(set(fallback_types)) == 1:
+        memory_type = fallback_types[0]
     modules.append({
       "locator": module.get("id", f"bank{index}"),
       "capacity_gb": normalize_number(size / 1024**3),
@@ -214,7 +233,7 @@ def detect(factory_path, database, command=command_output, board_file=None, usb_
   nodes = lshw_nodes(command)
   core = nodes.get("core", {})
   board_node = nodes.get("motherboard", {})
-  memory = collect_memory(nodes)
+  memory = collect_memory(nodes, command)
   gpus = collect_pci(database, command)
   storage = collect_storage(command)
 
