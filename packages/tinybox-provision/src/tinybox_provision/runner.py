@@ -6,6 +6,7 @@ from pathlib import Path
 from tinybox_provision.bmc import DEFAULT_CREDENTIALS, apply_credentials, ensure_credentials
 from tinybox_provision.errors import ProvisionError
 from tinybox_provision.raid import atomic_text, execute_raid, inspect_raid, mount_is_configured
+from tinybox_provision.result import notify_result
 from tinybox_validation.quick import atomic_json, run_quick_validation
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, run_sustained_validation
 from tinybox_validation.progress import emit, provisioning_progress
@@ -34,21 +35,17 @@ def provisioning_complete(inventory, runner, credentials_path, fstab_path, mount
   plan = raid_plan or inspect_raid(inventory, runner)
   return mount_is_configured(plan, fstab_path, mountpoint_path)
 
-def require_validation_pass(report, report_path, stage):
+def require_validation_pass(report, report_path, stage, inventory=None):
   try:
     atomic_json(report_path, report)
   except OSError as error:
     raise ProvisionError(f"cannot write {stage} report: {error}") from error
   if report.get("status") != "pass":
+    notify_result(inventory, quick=report if stage == "quick validation" else None, stress=report if stage == "sustained stress" else None, failed_stage=stage, failure_report=report)
     raise ProvisionError(f"{stage} failed; see {report_path}")
 
-def notify_completion():
-  try:
-    from tinybox_display.client import send
-    send("text", "Provisioning complete")
-    return True
-  except (ImportError, OSError):
-    return False
+def notify_completion(inventory=None, quick_report=None, stress_report=None):
+  return notify_result(inventory, quick_report, stress_report)
 
 def _run_provision(
   inventory_path=DEFAULT_INVENTORY,
@@ -90,9 +87,9 @@ def _run_provision(
   quick_validation = quick_validation or run_quick_validation
   sustained_validation = sustained_validation or run_sustained_validation
   quick_report = quick_validation(inventory, None, progress=validation_progress)
-  require_validation_pass(quick_report, quick_report_path, "quick validation")
+  require_validation_pass(quick_report, quick_report_path, "quick validation", inventory)
   stress_report = sustained_validation(inventory, duration=stress_duration, interval=stress_interval, progress=validation_progress)
-  require_validation_pass(stress_report, stress_report_path, "sustained stress")
+  require_validation_pass(stress_report, stress_report_path, "sustained stress", inventory)
 
   password, created = ensure_credentials(credentials_path)
   emit(validation_progress, "bmc-start", stage="provisioning")
@@ -110,7 +107,7 @@ def _run_provision(
     raise ProvisionError("provisioning did not reach a complete state")
 
   atomic_text(state_path, "")
-  completion_displayed = notify()
+  completion_displayed = notify(inventory, quick_report, stress_report)
   emit(validation_progress, "end", stage="provisioning", status="complete")
 
   return {

@@ -51,7 +51,7 @@ class RunnerTests(unittest.TestCase):
     self.quick.side_effect = lambda *args, **kwargs: events.append("quick") or {"status": "pass"}
     self.stress.side_effect = lambda *args, **kwargs: events.append("stress") or {"status": "pass"}
     self.bmc_runner.side_effect = lambda *args, **kwargs: events.append("bmc") or subprocess.CompletedProcess([], 0, "success", "")
-    self.notify.side_effect = lambda: events.append("notify") or True
+    self.notify.side_effect = lambda *args: events.append("notify") or True
     with mock.patch("tinybox_provision.runner.execute_raid", side_effect=lambda *args: events.append("raid") or "not required"):
       first = run_provision(**self.arguments())
     self.assertEqual(events, ["raid", "quick", "stress", "bmc", "notify"])
