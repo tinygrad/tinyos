@@ -176,16 +176,19 @@ class RaidTests(unittest.TestCase):
     value = inventory()
     entries = array_entries(value)
     array = entries[-1]
-    removed = array["children"].pop()
-    entries.append(removed)
+    for entry in array["children"]:
+      entry["fstype"] = None
+      entry["uuid"] = None
+    entries.extend(array["children"])
+    array["children"] = []
     self.assertEqual(plan_raid(value, entries).action, "create")
 
   def test_degraded_normal_layout_suggests_force(self):
     value = inventory()
     entries = array_entries(value, ["/raid"])
     array = entries[-1]
-    entries.extend(array["children"])
-    array["children"] = []
+    removed = array["children"].pop()
+    entries.append(removed)
     with self.assertRaisesRegex(ProvisionError, "use --force to recreate"):
       plan_raid(value, entries)
 
@@ -208,7 +211,7 @@ class RaidTests(unittest.TestCase):
     runner = FakeRunner(array_entries(value))
     self.assertEqual(execute_raid(plan, value, runner, self.fstab, self.mountpoint), "recreated")
     commands = [call[0] for call in runner.calls]
-    self.assertEqual(commands, ["umount", "mdadm", "wipefs", "mdadm", "mdadm", "mkfs.ext4", "lsblk", "mount", "chown"])
+    self.assertEqual(commands, ["umount", "mdadm", "wipefs", "mdadm", "mdadm", "mkfs.ext4", "udevadm", "lsblk", "mount", "chown"])
     self.assertIn(["mdadm", "--stop", "/dev/md0"], runner.calls)
     self.assertIn(["mdadm", "--zero-superblock", "/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme2n1", "/dev/nvme3n1"], runner.calls)
     content = self.fstab.read_text()
@@ -239,7 +242,7 @@ class RaidTests(unittest.TestCase):
     result = execute_raid(plan, value, runner, self.fstab, self.mountpoint)
     self.assertEqual(result, "created")
     commands = [call[0] for call in runner.calls]
-    self.assertEqual(commands, ["wipefs", "mdadm", "mkfs.ext4", "lsblk", "mount", "chown"])
+    self.assertEqual(commands, ["wipefs", "mdadm", "mkfs.ext4", "udevadm", "lsblk", "mount", "chown"])
     self.assertIn("UUID=RAID-UUID", self.fstab.read_text())
     self.assertIn(str(self.mountpoint), self.fstab.read_text())
 

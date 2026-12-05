@@ -261,6 +261,7 @@ def execute_raid(plan, inventory, runner, fstab_path="/etc/fstab", mountpoint_pa
       "--force", "--run", *paths,
     ], timeout=120)
     command(runner, ["mkfs.ext4", "-F", "/dev/md0"], timeout=300)
+    command(runner, ["udevadm", "settle"], timeout=120)
     plan = inspect_raid(inventory, runner)
     if plan.action != "configure":
       raise ProvisionError("RAID creation did not produce the expected ext4 array")
