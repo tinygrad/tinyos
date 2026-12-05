@@ -3,7 +3,7 @@ import json
 import sys
 from pathlib import Path
 
-from tinybox_validation.progress import human_progress
+from tinybox_validation.progress import provisioning_progress
 from tinybox_validation.quick import COMPONENTS, atomic_json, load_json, new_report, run_quick_validation, timestamp
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, new_stress_report, run_sustained_validation
 
@@ -54,21 +54,21 @@ def main(argv=None):
   try:
     if args.component == "all":
       inventory = load_json(args.inventory, "hardware inventory")
-      quick = run_quick_validation(inventory, progress=human_progress)
+      quick = run_quick_validation(inventory, progress=provisioning_progress)
       atomic_json(args.quick_report, quick)
       if quick["status"] == "pass":
-        stress = run_sustained_validation(inventory, duration=args.duration, interval=args.interval, progress=human_progress)
+        stress = run_sustained_validation(inventory, duration=args.duration, interval=args.interval, progress=provisioning_progress)
         atomic_json(args.stress_report, stress)
         report = combined_report(quick, stress)
       else:
         report = combined_report(quick)
     elif args.component == "stress":
       inventory = load_json(args.inventory, "hardware inventory")
-      report = run_sustained_validation(inventory, duration=args.duration, interval=args.interval, progress=human_progress)
+      report = run_sustained_validation(inventory, duration=args.duration, interval=args.interval, progress=provisioning_progress)
     else:
       selected = COMPONENTS if args.component == "quick" else (args.component,)
       inventory = load_json(args.inventory, "hardware inventory") if args.component in {"quick", "disks", "raid", "gpus", "pcie"} else None
-      report = run_quick_validation(inventory, selected=selected, require_platform=args.component == "quick", progress=human_progress)
+      report = run_quick_validation(inventory, selected=selected, require_platform=args.component == "quick", progress=provisioning_progress)
   except Exception as error:
     stage = "validation" if args.component == "all" else ("sustained-stress" if args.component == "stress" else "quick-validation")
     report = input_error(stage, error)

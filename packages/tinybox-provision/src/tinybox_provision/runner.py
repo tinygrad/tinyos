@@ -8,7 +8,7 @@ from tinybox_provision.errors import ProvisionError
 from tinybox_provision.raid import atomic_text, execute_raid, inspect_raid, mount_is_configured
 from tinybox_validation.quick import atomic_json, run_quick_validation
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, run_sustained_validation
-from tinybox_validation.progress import emit, human_progress
+from tinybox_validation.progress import emit, provisioning_progress
 
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
 COMPLETION_MARKER = Path("/var/lib/tinybox/provision-complete")
@@ -66,7 +66,7 @@ def _run_provision(
   sustained_validation=None,
   stress_duration=DEFAULT_DURATION,
   stress_interval=DEFAULT_INTERVAL,
-  validation_progress=human_progress,
+  validation_progress=provisioning_progress,
   raid_only=False,
   force=False,
 ):
