@@ -132,6 +132,15 @@ def plan_raid(inventory, blockdevices, force=False):
     if is_array(entry):
       arrays_by_path[entry.get("path") or f"/dev/{entry['name']}"] = entry
   arrays = list(arrays_by_path.values())
+  for parent in blockdevices:
+    if parent.get("type") != "disk":
+      continue
+    for child in parent.get("children") or []:
+      if is_array(child):
+        path = child.get("path") or f"/dev/{child['name']}"
+        if not arrays_by_path[path].get("children"):
+          arrays_by_path[path]["children"] = []
+        arrays_by_path[path]["children"].append(parent)
   if profile in RAW_PROFILES:
     if arrays:
       raise ProvisionError("raw disk configuration must not contain RAID arrays")

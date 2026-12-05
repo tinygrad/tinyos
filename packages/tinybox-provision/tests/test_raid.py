@@ -235,6 +235,16 @@ class RaidTests(unittest.TestCase):
     with self.assertRaisesRegex(ProvisionError, "disagrees"):
       plan_raid(value, [])
 
+  def test_lsblk_parent_disk_children_provide_raid_members(self):
+    value = inventory()
+    entries = blank_entries(value)
+    array = {"name": "md0", "path": "/dev/md0", "type": "raid0", "fstype": "ext4", "uuid": "RAID-UUID", "mountpoints": [], "children": []}
+    for entry in entries[1:]:
+      entry["children"] = [array]
+    plan = plan_raid(value, entries)
+    self.assertEqual(plan.action, "configure")
+    self.assertEqual(len(plan.devices), 4)
+
   def test_post_create_waits_for_array_registration(self):
     value = inventory()
     plan = plan_raid(value, blank_entries(value))
