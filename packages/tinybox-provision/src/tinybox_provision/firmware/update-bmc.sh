@@ -2,6 +2,7 @@
 set -o pipefail
 
 firmware_dir="${TINYBOX_FIRMWARE_DIR:-/usr/share/tinybox/firmware}"
+temporary_password="${TINYBOX_BMC_PASSWORD:-nimda}"
 
 # map the baseboard to the CVE-2024-54085 patched BMC firmware
 board="$(dmidecode -s baseboard-product-name | tr -d '[:space:]')"
@@ -99,16 +100,20 @@ if [[ -z "$bmc_ip" ]]; then
   exit 1
 fi
 
+# Establish the externally known credential through local IPMI before using
+# Redfish or the AMI web API for the BMC update itself.
+echo "applying external bmc credentials before bmc update"
+if ! password_output="$(ipmitool user set password 2 "$temporary_password" 2>&1)"; then
+  if [[ "$password_output" != *"0x19"* ]]; then
+    echo "failed to apply external bmc credentials through ipmitool"
+    exit 1
+  fi
+fi
+
 # pick working credentials
 password=""
-candidates=()
-if [[ -f /root/.bmc_password ]]; then
-  source /root/.bmc_password
-  # make sure the stored password is actually applied, in case the bmc
-  # was reset to defaults (default admin/admin gets 403 from everything)
-  ipmitool user set password 2 "$BMC_PASSWORD" || true
-  candidates+=("$BMC_PASSWORD")
-else
+candidates=("$temporary_password")
+if [[ "$temporary_password" != "admin" ]]; then
   candidates+=("admin")
 fi
 for candidate in "${candidates[@]}"; do
@@ -234,11 +239,10 @@ done
 
 if [[ "$(norm_ver "$new_version")" == "$target_norm" ]]; then
   echo "bmc updated to $new_version"
-  # the flash may have reset the bmc accounts, re-apply the password if we have one
-  if [[ -f /root/.bmc_password ]]; then
-    source /root/.bmc_password
-    ipmitool user set password 2 "$BMC_PASSWORD" || true
-  fi
+  # the flash may reset accounts; use the externally known firmware credential
+  echo "applying external bmc credentials after bmc update"
+  ipmitool user set password 2 "$temporary_password" || true
+  password="$temporary_password"
 
   # the bmc web service comes up minutes after ipmi, and slower still on the
   # first boot after a flash. later stages flash the bios through it, and with
@@ -262,11 +266,8 @@ if [[ "$(norm_ver "$new_version")" == "$target_norm" ]]; then
       fi
     done
 
-    # keep reapplying the stored password. the flash may reset accounts, and the
-    # bmc user database is not necessarily ready the moment ipmi starts answering
-    if [[ -n "${BMC_PASSWORD:-}" ]]; then
-      ipmitool user set password 2 "$BMC_PASSWORD" >/dev/null 2>&1 || true
-    fi
+    # keep reapplying the external credential until the account database is ready
+    ipmitool user set password 2 "$temporary_password" >/dev/null 2>&1 || true
 
     # the lan ip may have changed too if the flash reset it to dhcp
     ips=("169.254.0.17")

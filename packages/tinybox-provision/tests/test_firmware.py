@@ -75,6 +75,20 @@ class FirmwareTests(unittest.TestCase):
       self.assertIn("checking bmc", output.getvalue())
       self.assertIn("checking bios", output.getvalue())
 
+  def test_firmware_flow_uses_external_credentials(self):
+    root = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware"
+    for name in ("update-bmc.sh", "update-bios.sh", "restart-via-bmc.sh"):
+      content = (root / name).read_text()
+      self.assertIn('${TINYBOX_BMC_PASSWORD:-nimda}', content)
+      self.assertNotIn("/root/.bmc_password", content)
+      self.assertIn('candidates=("$temporary_password")', content)
+    bmc = (root / "update-bmc.sh").read_text()
+    bios = (root / "update-bios.sh").read_text()
+    self.assertIn("applying external bmc credentials before bmc update", bmc)
+    self.assertLess(bmc.index("applying external bmc credentials before bmc update"), bmc.index("redfish/v1/UpdateService"))
+    self.assertIn('ipmitool user set password 2 "$temporary_password"', bios)
+
+
   def test_scripts_use_verified_local_images(self):
     root = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware"
     for name in ("update-bmc.sh", "update-bios.sh"):
@@ -103,6 +117,15 @@ class FirmwareCommandTests(unittest.TestCase):
   def test_firmware_command_can_download(self):
     update = self.run_command(["firmware", "--download"])
     update.assert_called_once_with(self.inventory, download=True, stream=True)
+
+  def test_operational_failure_omits_usage(self):
+    error_output = io.StringIO()
+    with mock.patch("tinybox_provision.cli.load_json", return_value=self.inventory):
+      with mock.patch("tinybox_provision.cli.update_firmware", side_effect=ProvisionError("flash failed")):
+        with contextlib.redirect_stderr(error_output):
+          self.assertEqual(cli.main(["firmware"]), 1)
+    self.assertNotIn("usage:", error_output.getvalue())
+    self.assertIn("error: flash failed", error_output.getvalue())
 
   def test_download_requires_firmware_command(self):
     with contextlib.redirect_stderr(io.StringIO()):

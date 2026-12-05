@@ -3,12 +3,11 @@ set -o pipefail
 
 # ask the bmc to gracefully restart the host. use this after staging a bios
 # update (tools/update_bios.sh) since a host side reboot does not trigger it
-candidates=()
-if [[ -f /root/.bmc_password ]]; then
-  source /root/.bmc_password
-  candidates+=("$BMC_PASSWORD")
+temporary_password="${TINYBOX_BMC_PASSWORD:-nimda}"
+candidates=("$temporary_password")
+if [[ "$temporary_password" != "admin" ]]; then
+  candidates+=("admin")
 fi
-candidates+=("admin")
 
 # bring up the bmc usb host interface if present
 for iface_path in /sys/class/net/*; do

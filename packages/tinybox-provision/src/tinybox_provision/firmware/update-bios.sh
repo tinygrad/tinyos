@@ -2,6 +2,7 @@
 set -o pipefail
 
 firmware_dir="${TINYBOX_FIRMWARE_DIR:-/usr/share/tinybox/firmware}"
+temporary_password="${TINYBOX_BMC_PASSWORD:-nimda}"
 
 # map the baseboard to the BIOS version we ship
 # min_bmc is the minimum bmc version the ASRock update SOP requires before
@@ -82,7 +83,15 @@ function rebind_usb_iface() {
   echo "$usb_if" > "/sys/bus/usb/drivers/$driver/bind"
   sleep 2
 }
-
+# A BMC update can reset or desynchronize the web account database. Apply the
+# externally known firmware credential; final credentials are provisioned later.
+echo "applying external bmc credentials for bios update"
+if ! password_output="$(ipmitool user set password 2 "$temporary_password" 2>&1)"; then
+  if [[ "$password_output" != *"0x19"* ]]; then
+    echo "failed to apply external bmc credentials through ipmitool"
+    exit 1
+  fi
+fi
 # find a route to the bmc, retrying while it comes up. the bmc web service can
 # take minutes to start after a bmc flash in an earlier stage
 bmc_ip=""
@@ -131,12 +140,10 @@ fi
 
 # pick working credentials
 password=""
-candidates=()
-if [[ -f /root/.bmc_password ]]; then
-  source /root/.bmc_password
-  candidates+=("$BMC_PASSWORD")
+candidates=("$temporary_password")
+if [[ "$temporary_password" != "admin" ]]; then
+  candidates+=("admin")
 fi
-candidates+=("admin")
 for candidate in "${candidates[@]}"; do
   code=$(curl -skm 5 -o /dev/null -w "%{http_code}" -u "admin:$candidate" "https://$bmc_ip/redfish/v1/Managers")
   if [[ "$code" == "200" ]]; then
