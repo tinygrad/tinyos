@@ -68,16 +68,17 @@ def _run_provision(
   stress_interval=DEFAULT_INTERVAL,
   validation_progress=human_progress,
   raid_only=False,
+  force=False,
 ):
   state_path = Path(state_path)
-  if state_path.exists():
+  if state_path.exists() and not force:
     return {"status": "already complete", "completion_displayed": False}
 
   inventory = load_json(inventory_path, "hardware inventory")
   if inventory.get("status", {}).get("platform") != "known":
     return unsupported(inventory)
   # Firmware updates are disabled for now.
-  raid_plan = inspect_raid(inventory, runner)
+  raid_plan = inspect_raid(inventory, runner, force=force)
   raid_result = execute_raid(raid_plan, inventory, runner, fstab_path, mountpoint_path)
   if raid_only:
     return {

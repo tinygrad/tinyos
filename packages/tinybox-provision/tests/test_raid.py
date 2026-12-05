@@ -127,6 +127,30 @@ class RaidTests(unittest.TestCase):
     with self.assertRaisesRegex(ProvisionError, "must not contain RAID arrays"):
       plan_raid(value, array_entries(value))
 
+  def test_force_recreates_matching_array_and_replaces_fstab_uuid(self):
+    value = inventory()
+    plan = plan_raid(value, array_entries(value, ["/raid"]), force=True)
+    self.assertEqual(plan.action, "recreate")
+    self.fstab.write_text(f"UUID=OLD-UUID {self.mountpoint} ext4 defaults,nofail 0 0\n")
+    self.mountpoint.mkdir()
+    runner = FakeRunner(array_entries(value))
+    self.assertEqual(execute_raid(plan, value, runner, self.fstab, self.mountpoint), "recreated")
+    commands = [call[0] for call in runner.calls]
+    self.assertEqual(commands, ["umount", "mdadm", "wipefs", "mdadm", "mdadm", "mkfs.ext4", "lsblk", "mount", "chown"])
+    self.assertIn(["mdadm", "--stop", "/dev/md0"], runner.calls)
+    self.assertIn(["mdadm", "--zero-superblock", "/dev/nvme0n1", "/dev/nvme1n1", "/dev/nvme2n1", "/dev/nvme3n1"], runner.calls)
+    content = self.fstab.read_text()
+    self.assertIn("UUID=RAID-UUID", content)
+    self.assertNotIn("OLD-UUID", content)
+
+  def test_force_does_not_wipe_raw_16x1(self):
+    value = inventory("16x1")
+    plan = plan_raid(value, blank_entries(value), force=True)
+    self.assertEqual(plan.action, "raw")
+    runner = FakeRunner()
+    self.assertEqual(execute_raid(plan, value, runner, self.fstab, self.mountpoint), "raw disks")
+    self.assertEqual(runner.calls, [])
+
   def test_no_raid_configuration_is_a_noop(self):
     value = inventory("none")
     self.assertEqual(plan_raid(value, []).action, "none")

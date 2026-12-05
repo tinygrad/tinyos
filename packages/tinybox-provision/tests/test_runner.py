@@ -166,6 +166,16 @@ class RunnerTests(unittest.TestCase):
     self.assertFalse(self.credentials.exists())
     self.assertFalse(self.state.exists())
 
+  def test_forced_raid_reruns_reconciliation_past_marker(self):
+    self.write_inventory(inventory("none"))
+    self.state.write_text("")
+    summary = run_provision(**self.arguments(), raid_only=True, force=True)
+    self.assertEqual(summary["status"], "raid complete")
+    self.quick.assert_not_called()
+    self.stress.assert_not_called()
+    self.bmc_runner.assert_not_called()
+    self.assertFalse(self.credentials.exists())
+
   def test_completion_marker_skips_without_reading_inventory(self):
     self.state.write_text("")
     summary = run_provision(**self.arguments())
@@ -178,6 +188,11 @@ class RunnerTests(unittest.TestCase):
     with mock.patch("tinybox_provision.cli.run_provision", return_value={"status": "complete"}) as run, mock.patch("builtins.print"):
       self.assertEqual(main([]), 0)
     run.assert_called_once_with()
+
+  def test_force_raid_cli_passes_force(self):
+    with mock.patch("tinybox_provision.cli.run_provision", return_value={"status": "raid complete"}) as run, mock.patch("builtins.print"):
+      self.assertEqual(main(["raid", "--force"]), 0)
+    run.assert_called_once_with(raid_only=True, force=True)
 
   def test_raid_cli_runs_only_raid(self):
     with mock.patch("tinybox_provision.cli.run_provision", return_value={"status": "raid complete"}) as run, mock.patch("builtins.print"):

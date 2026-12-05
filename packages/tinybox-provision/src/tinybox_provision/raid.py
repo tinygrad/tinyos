@@ -108,7 +108,7 @@ def validate_disk_identities(storage, devices, entries):
 def is_array(entry):
   return entry.get("name", "").startswith("md") and entry.get("type", "").startswith("raid")
 
-def plan_raid(inventory, blockdevices):
+def plan_raid(inventory, blockdevices, force=False):
   profile, devices = expected_storage(inventory)
   if profile is None:
     return RaidPlan("none", "none", [])
@@ -120,6 +120,17 @@ def plan_raid(inventory, blockdevices):
     if arrays:
       raise ProvisionError("raw disk configuration must not contain RAID arrays")
     return RaidPlan("raw", profile, names)
+  if force:
+    if len(arrays) > 1:
+      raise ProvisionError("unexpected or ambiguous RAID state")
+    if arrays:
+      array = arrays[0]
+      if {child.get("name") for child in array.get("children") or []} != set(names) or array.get("type") != "raid0":
+        raise ProvisionError("unexpected or ambiguous RAID state")
+      points = mountpoints(array)
+      if any(point != "/raid" for point in points):
+        raise ProvisionError("matching RAID array has an unexpected mountpoint")
+      return RaidPlan("recreate", profile, names, array.get("path") or f"/dev/{array['name']}", array.get("uuid"), points)
   if arrays:
     matches = [entry for entry in arrays if {child.get("name") for child in entry.get("children") or []} == set(names)]
     if len(arrays) != 1 or len(matches) != 1:
@@ -134,10 +145,10 @@ def plan_raid(inventory, blockdevices):
   for name, entry in disks.items():
     if entry.get("children") or entry.get("fstype") or entry.get("uuid") or mountpoints(entry):
       raise ProvisionError(f"data disk is not blank: {name}")
-  return RaidPlan("create", profile, names)
+  return RaidPlan("recreate" if force else "create", profile, names)
 
-def inspect_raid(inventory, runner):
-  return plan_raid(inventory, read_lsblk(runner))
+def inspect_raid(inventory, runner, force=False):
+  return plan_raid(inventory, read_lsblk(runner), force=force)
 
 def atomic_text(path, content):
   path = Path(path)
@@ -155,7 +166,7 @@ def atomic_text(path, content):
     if os.path.exists(temporary):
       os.unlink(temporary)
 
-def ensure_mount(plan, runner, fstab_path, mountpoint_path):
+def ensure_mount(plan, runner, fstab_path, mountpoint_path, replace=False):
   mountpoint_path = Path(mountpoint_path)
   expected = [f"UUID={plan.uuid}", str(mountpoint_path), "ext4", "defaults,nofail", "0", "0"]
   fstab_path = Path(fstab_path)
@@ -167,10 +178,17 @@ def ensure_mount(plan, runner, fstab_path, mountpoint_path):
     fields = stripped.split()
     if len(fields) >= 2 and fields[1] == str(mountpoint_path):
       matches.append(fields)
-  if matches and any(fields != expected for fields in matches):
+  if matches and any(fields != expected for fields in matches) and not replace:
     raise ProvisionError(f"conflicting {mountpoint_path} entry in {fstab_path}")
   if len(matches) > 1:
     raise ProvisionError(f"duplicate {mountpoint_path} entries in {fstab_path}")
+  if replace and matches:
+    content = "\n".join(
+      " ".join(expected) if len(line.split()) >= 2 and line.split()[1] == str(mountpoint_path) and not line.lstrip().startswith("#") else line
+      for line in content.splitlines()
+    ) + "\n"
+    matches = [expected]
+    atomic_text(fstab_path, content)
   if not matches:
     separator = "" if not content or content.endswith("\n") else "\n"
     atomic_text(fstab_path, content + separator + " ".join(expected) + "\n")
@@ -202,10 +220,17 @@ def mount_is_configured(plan, fstab_path, mountpoint_path):
 def execute_raid(plan, inventory, runner, fstab_path="/etc/fstab", mountpoint_path="/raid"):
   if plan.action == "none": return "not required"
   if plan.action == "raw": return "raw disks"
-  created = plan.action == "create"
+  recreate = plan.action == "recreate"
+  if recreate and plan.array_path:
+    for point in plan.mountpoints or []:
+      command(runner, ["umount", point])
+    command(runner, ["mdadm", "--stop", plan.array_path])
+  created = plan.action in {"create", "recreate"}
   if created:
     paths = [f"/dev/{name}" for name in plan.devices]
     command(runner, ["wipefs", "-a", *paths])
+    if recreate:
+      command(runner, ["mdadm", "--zero-superblock", *paths])
     command(runner, [
       "mdadm", "--create", "/dev/md0", "--level=0", "--raid-devices", str(len(paths)),
       "--force", "--run", *paths,
@@ -214,5 +239,5 @@ def execute_raid(plan, inventory, runner, fstab_path="/etc/fstab", mountpoint_pa
     plan = inspect_raid(inventory, runner)
     if plan.action != "configure":
       raise ProvisionError("RAID creation did not produce the expected ext4 array")
-  ensure_mount(plan, runner, fstab_path, mountpoint_path)
-  return "created" if created else "configured"
+  ensure_mount(plan, runner, fstab_path, mountpoint_path, replace=recreate)
+  return "recreated" if recreate else ("created" if created else "configured")
