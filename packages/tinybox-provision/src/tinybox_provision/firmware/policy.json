@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "board": "GENOAD24QM32-2L2T/BCM",
+  "bmc": {
+    "version": "10.11.00",
+    "archive": "GENOAD24QM32-2L2TBCM-10.11.00-BMC.zip",
+    "url": "https://download.asrock.com/BIOS/Server/GENOAD24QM32-2L2TBCM(10.11.00)BMC.zip",
+    "archive_sha256": "76085b0b11b14a35b2f8c8f05367917dbd5b8f0ee18bfc099a02f153b8a1ef69",
+    "image": "GENOAD24QM32-2L2T-BCM_10.11.00.ima",
+    "sha256": "7d8fd12e538afd478ae6885ac01c87b34ebb1cdf55eaf76cdcb4e1745856c29f"
+  },
+  "bios": {
+    "version": "10.08",
+    "archive": "GENOAD24QM32-2L2TBCM-10.08-ROM.zip",
+    "url": "https://download.asrock.com/BIOS/Server/GENOAD24QM32-2L2TBCM(10.08)ROM.zip",
+    "archive_sha256": "8d9d75a6f19011e0e5904bc668a54f8f85ea6fc15b00b8744b7e1647f382e54f",
+    "image": "GENOAD24QM32-2L2T_BCM_10.08.ROM",
+    "sha256": "02b9283d83ec6dda71cfb22b4e1781d2b571c760cb131d2eea66a6ce5ad2cd13",
+    "minimum_bmc": "10.11.00"
+  }
+}

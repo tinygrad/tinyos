@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
 set -o pipefail
 
+firmware_dir="${TINYBOX_FIRMWARE_DIR:-/usr/share/tinybox/firmware}"
+
 # map the baseboard to the CVE-2024-54085 patched BMC firmware
 board="$(dmidecode -s baseboard-product-name | tr -d '[:space:]')"
 case "$board" in
   GENOAD24QM32-2L2T/BCM)
     target="10.11.00"
-    ima="/usr/share/tinybox/firmware/GENOAD24QM32-2L2T-BCM_10.11.00.ima"
+    ima="$firmware_dir/GENOAD24QM32-2L2T-BCM_10.11.00.ima"
     ;;
   *)
     echo "unsupported board '$board' for BMC update"
@@ -14,7 +16,7 @@ case "$board" in
     ;;
 esac
 if [[ ! -s "$ima" ]]; then
-  echo "pinned BMC firmware image is missing: $ima"
+  echo "pinned BMC firmware image is missing: $ima (use 'tinybox-provision firmware --download')"
   exit 2
 fi
 
@@ -126,7 +128,7 @@ if [[ -z "$password" ]]; then
   exit 1
 fi
 
-# use the pinned image installed during image construction; no runtime download
+# use a verified local image; downloads are explicit through firmware --download
 http_pid=""
 trap 'if [[ -n "$http_pid" ]]; then kill "$http_pid" 2>/dev/null; fi' EXIT
 echo "flashing $ima"

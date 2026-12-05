@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -o pipefail
 
+firmware_dir="${TINYBOX_FIRMWARE_DIR:-/usr/share/tinybox/firmware}"
+
 # map the baseboard to the BIOS version we ship
 # min_bmc is the minimum bmc version the ASRock update SOP requires before
 # flashing the BIOS (the Turin support update is one way, BMC must go first)
@@ -8,7 +10,7 @@ board="$(dmidecode -s baseboard-product-name | tr -d '[:space:]')"
 case "$board" in
   GENOAD24QM32-2L2T/BCM)
     target="10.08"
-    ima="/usr/share/tinybox/firmware/GENOAD24QM32-2L2T_BCM_10.08.ROM"
+    ima="$firmware_dir/GENOAD24QM32-2L2T_BCM_10.08.ROM"
     min_bmc="10.11.00"
     ;;
   *)
@@ -17,7 +19,7 @@ case "$board" in
     ;;
 esac
 if [[ ! -s "$ima" ]]; then
-  echo "pinned BIOS firmware image is missing: $ima"
+  echo "pinned BIOS firmware image is missing: $ima (use 'tinybox-provision firmware --download')"
   exit 2
 fi
 
@@ -152,7 +154,7 @@ if [[ -z "$password" ]]; then
   exit 1
 fi
 
-# use the pinned image installed during image construction; no runtime download
+# use a verified local image; downloads are explicit through firmware --download
 http_pid=""
 trap 'if [[ -n "$http_pid" ]]; then kill "$http_pid" 2>/dev/null; fi' EXIT
 echo "flashing $ima"

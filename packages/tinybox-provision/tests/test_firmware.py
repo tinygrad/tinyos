@@ -1,8 +1,13 @@
+import contextlib
+import io
+import json
 import subprocess
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
+from tinybox_provision import cli
 from tinybox_provision.errors import ProvisionError
 from tinybox_provision.firmware import SUPPORTED_BOARD, update_firmware
 
@@ -41,18 +46,55 @@ class FirmwareTests(unittest.TestCase):
 
   def test_unsupported_board_fails_closed(self):
     runner = mock.Mock()
+    downloader = mock.Mock()
     self.inventory["motherboard"] = "OTHER"
     with self.assertRaisesRegex(ProvisionError, "no firmware policy"):
-      update_firmware(self.inventory, runner)
+      update_firmware(self.inventory, runner, download=True, downloader=downloader)
     runner.assert_not_called()
+    downloader.assert_not_called()
 
-  def test_scripts_use_only_pinned_local_images(self):
+  def test_download_selects_verified_firmware_directory(self):
+    runner = mock.Mock(side_effect=[result(0, "bmc already up to date"), result(0, "bios already up to date")])
+    with tempfile.TemporaryDirectory() as directory:
+      downloader = mock.Mock(return_value=Path(directory))
+      update_firmware(self.inventory, runner, download=True, downloader=downloader)
+      downloader.assert_called_once_with()
+      for call in runner.call_args_list:
+        self.assertEqual(call.kwargs["env"]["TINYBOX_FIRMWARE_DIR"], directory)
+
+  def test_scripts_use_verified_local_images(self):
     root = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware"
     for name in ("update-bmc.sh", "update-bios.sh"):
       content = (root / name).read_text()
       self.assertNotIn("download.asrock.com", content)
-      self.assertIn("/usr/share/tinybox/firmware/", content)
-      self.assertIn("no runtime download", content)
+      self.assertIn("/usr/share/tinybox/firmware", content)
+      self.assertIn("TINYBOX_FIRMWARE_DIR", content)
+
+
+class FirmwareCommandTests(unittest.TestCase):
+  def setUp(self):
+    self.inventory = {"platform": "g5", "motherboard": SUPPORTED_BOARD}
+
+  def run_command(self, arguments):
+    with mock.patch("tinybox_provision.cli.load_json", return_value=self.inventory) as load:
+      with mock.patch("tinybox_provision.cli.update_firmware", return_value={"status": "complete"}) as update:
+        with contextlib.redirect_stdout(io.StringIO()):
+          cli.main(arguments)
+    load.assert_called_once()
+    return update
+
+  def test_firmware_command_uses_installed_images(self):
+    update = self.run_command(["firmware"])
+    update.assert_called_once_with(self.inventory, download=False)
+
+  def test_firmware_command_can_download(self):
+    update = self.run_command(["firmware", "--download"])
+    update.assert_called_once_with(self.inventory, download=True)
+
+  def test_download_requires_firmware_command(self):
+    with contextlib.redirect_stderr(io.StringIO()):
+      with self.assertRaises(SystemExit):
+        cli.main(["--download"])
 
 
 if __name__ == "__main__":
