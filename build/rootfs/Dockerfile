@@ -81,7 +81,8 @@ FROM tinyos-rootfs AS tinyos-archive
 # instead; the single archive file does not need metadata of its own.
 RUN getcap /usr/bin/ping | grep -q 'cap_net_raw=ep' && \
     tar --numeric-owner --xattrs --xattrs-include='*' --acls --one-file-system \
-    --exclude='./rootfs.tar' -cpf /rootfs.tar -C / .
+    --exclude='./rootfs.tar' --exclude='./proc' --exclude='./sys' --exclude='./dev' \
+    -cpf /rootfs.tar -C / .
 
 FROM scratch AS tinyos-export
 COPY --from=tinyos-archive /rootfs.tar /rootfs.tar

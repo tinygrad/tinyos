@@ -11,6 +11,8 @@ prepare_rootfs() {
   rm -rf "$WORK"
   mkdir -p "$ROOTFS_TREE" "$REPO/result"
   tar --numeric-owner --xattrs --xattrs-include='*' --acls -xf "$REPO/result/rootfs.tar" -C "$ROOTFS_TREE"
+  # These kernel/virtual mountpoints are intentionally not archived.
+  mkdir -p "$ROOTFS_TREE/proc" "$ROOTFS_TREE/sys" "$ROOTFS_TREE/dev"
   cp -a "$REPO/build/disk/overlay/." "$ROOTFS_TREE/"
   ln -sfn /run/systemd/resolve/stub-resolv.conf "$ROOTFS_TREE/etc/resolv.conf"
   rm -f "$ROOTFS_TREE/etc/systemd/system/network-online.target.wants/systemd-networkd-wait-online.service"
