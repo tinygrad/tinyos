@@ -62,6 +62,19 @@ class FirmwareTests(unittest.TestCase):
       for call in runner.call_args_list:
         self.assertEqual(call.kwargs["env"]["TINYBOX_FIRMWARE_DIR"], directory)
 
+  def test_streaming_forwards_script_output(self):
+    with tempfile.TemporaryDirectory() as directory:
+      scripts = Path(directory)
+      (scripts / "update-bmc.sh").write_text("echo 'checking bmc'\necho 'bmc already up to date'\n")
+      (scripts / "update-bios.sh").write_text("echo 'checking bios'\necho 'bios already up to date'\n")
+      output = io.StringIO()
+      with mock.patch("tinybox_provision.firmware.SCRIPTS", scripts):
+        with contextlib.redirect_stderr(output):
+          summary = update_firmware(self.inventory, stream=True)
+      self.assertEqual(summary["firmware"], {"bmc": "current", "bios": "current"})
+      self.assertIn("checking bmc", output.getvalue())
+      self.assertIn("checking bios", output.getvalue())
+
   def test_scripts_use_verified_local_images(self):
     root = Path(__file__).resolve().parents[1] / "src/tinybox_provision/firmware"
     for name in ("update-bmc.sh", "update-bios.sh"):
@@ -85,11 +98,11 @@ class FirmwareCommandTests(unittest.TestCase):
 
   def test_firmware_command_uses_installed_images(self):
     update = self.run_command(["firmware"])
-    update.assert_called_once_with(self.inventory, download=False)
+    update.assert_called_once_with(self.inventory, download=False, stream=True)
 
   def test_firmware_command_can_download(self):
     update = self.run_command(["firmware", "--download"])
-    update.assert_called_once_with(self.inventory, download=True)
+    update.assert_called_once_with(self.inventory, download=True, stream=True)
 
   def test_download_requires_firmware_command(self):
     with contextlib.redirect_stderr(io.StringIO()):

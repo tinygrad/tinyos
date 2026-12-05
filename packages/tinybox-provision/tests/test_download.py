@@ -44,7 +44,9 @@ class DownloadTests(unittest.TestCase):
   def test_download_verifies_and_reuses_cached_images(self):
     with tempfile.TemporaryDirectory() as directory:
       destination = Path(directory) / "firmware"
-      self.assertEqual(download_firmware(destination, self.policy, self.opener), destination)
+      messages = []
+      self.assertEqual(download_firmware(destination, self.policy, self.opener, progress=messages.append), destination)
+      self.assertEqual(sum(message.startswith("downloading ") for message in messages), 2)
       self.assertEqual((destination / "bmc.img").read_bytes(), b"bmc firmware")
       self.assertEqual((destination / "bios.img").read_bytes(), b"bios firmware")
       self.assertEqual(json.loads((destination / "manifest.json").read_text())["board"], "TEST")

@@ -23,7 +23,7 @@ def main(argv=None):
       result = run_provision(**arguments)
     elif args.command == "firmware":
       inventory = load_json(DEFAULT_INVENTORY, "hardware inventory")
-      result = update_firmware(inventory, download=args.download)
+      result = update_firmware(inventory, download=args.download, stream=True)
     else:
       result = run_provision()
     print(json.dumps(result, sort_keys=True))
