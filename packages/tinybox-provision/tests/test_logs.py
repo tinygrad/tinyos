@@ -72,6 +72,12 @@ class LogTests(unittest.TestCase):
     self.assertEqual(seen["timeout"], 7)
     self.assertEqual(result["serial"], "box_A-1")
 
+  def test_default_url_is_baked_in_and_can_be_disabled(self):
+    with mock.patch.dict("os.environ", {}, clear=True):
+      self.assertEqual(load_config(self.root / "missing")["url"], "http://192.168.52.11:8877/upload")
+    with mock.patch.dict("os.environ", {"TINYBOX_LOG_URL": "off"}):
+      self.assertEqual(load_config(self.root / "missing")["url"], "off")
+
   def test_config_accepts_only_url(self):
     with mock.patch.dict("os.environ", {}, clear=True):
       config = self.root / "logserver"

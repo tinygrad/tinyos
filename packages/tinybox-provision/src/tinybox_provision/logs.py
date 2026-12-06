@@ -19,6 +19,7 @@ from tinybox_provision.bmc import credential_inputs, password_from_credential_in
 from tinybox_provision.errors import ProvisionError
 
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
+DEFAULT_LOG_URL = "http://192.168.52.11:8877/upload"
 DEFAULT_CONFIG = Path("/etc/tinybox/logserver")
 MAX_FILE_BYTES = 16 * 1024 * 1024
 REPORT_PATHS = (
@@ -166,7 +167,7 @@ def upload_bundle(bundle, serial, url, timeout=30):
 
 def load_config(path=DEFAULT_CONFIG):
   result = {
-    "url": os.environ.get("TINYBOX_LOG_URL"),
+    "url": os.environ.get("TINYBOX_LOG_URL", DEFAULT_LOG_URL),
   }
   path = Path(path)
   if not path.is_file() or path.is_symlink():
@@ -191,7 +192,7 @@ def load_config(path=DEFAULT_CONFIG):
 def upload_provisioning_logs(config_path=DEFAULT_CONFIG):
   try:
     config = load_config(config_path)
-    if not config["url"]:
+    if not config["url"] or config["url"].lower() in {"off", "disabled", "none"}:
       return {"status": "disabled"}
     bundle, serial = build_bundle()
     try:
@@ -218,8 +219,8 @@ def main(argv=None):
     return 0
   config = load_config(args.config)
   url = args.url or config["url"]
-  if not url:
-    parser.error("log upload requires --url or TINYBOX_LOG_URL")
+  if not url or url.lower() in {"off", "disabled", "none"}:
+    parser.error("log upload is disabled")
   bundle, serial = build_bundle()
   try:
     result = upload_bundle(bundle, serial, url)

@@ -1,4 +1,5 @@
 import json
+import os
 import fcntl
 import subprocess
 import tempfile
@@ -31,6 +32,9 @@ class RunnerTests(unittest.TestCase):
     self.notify = mock.Mock(return_value=True)
     self.quick = mock.Mock(return_value={"status": "pass"})
     self.stress = mock.Mock(return_value={"status": "pass"})
+    upload_environment = mock.patch.dict(os.environ, {"TINYBOX_LOG_URL": "off"})
+    upload_environment.start()
+    self.addCleanup(upload_environment.stop)
 
   def arguments(self):
     return dict(
