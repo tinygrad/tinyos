@@ -109,6 +109,19 @@ class QuickTests(unittest.TestCase):
     self.assertEqual(report["status"], "fail")
     self.assertIsNone(report["stress"])
 
+  def test_default_quick_uses_an_isolated_gpu_process(self):
+    with (
+      mock.patch("tinybox_validation.quick.validate_cpu", return_value=passed()),
+      mock.patch("tinybox_validation.quick.validate_memory", return_value=passed()),
+      mock.patch("tinybox_validation.quick.validate_disks", return_value=not_applicable("no disks")),
+      mock.patch("tinybox_validation.quick.validate_raid", return_value=not_applicable("no RAID")),
+      mock.patch("tinybox_validation.quick.validate_gpus_isolated", return_value=not_applicable("no GPUs")) as gpu,
+      mock.patch("tinybox_validation.quick.validate_pcie", return_value=passed()),
+    ):
+      report = run_quick_validation(self.inventory)
+    self.assertEqual(report["status"], "pass")
+    gpu.assert_called_once_with(self.inventory)
+
   def test_cli_can_run_an_independent_component(self):
     report = {"status": "pass", "components": {"cpu": {"status": "pass"}}}
     with tempfile.TemporaryDirectory() as temporary:

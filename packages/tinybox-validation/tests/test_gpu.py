@@ -4,7 +4,7 @@ import unittest
 from unittest import mock
 
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.gpu import _tinygrad_validation, validate_gpus
+from tinybox_validation.gpu import _tinygrad_validation, validate_gpus, validate_gpus_isolated
 
 
 class FakeTensor:
@@ -342,6 +342,14 @@ class GpuTests(unittest.TestCase):
     result = validate_gpus(value, implementation=implementation)
     self.assertEqual(result["status"], "pass")
     implementation.assert_called_once_with("AMD", 4, 6144, 2, 256 * 1024 * 1024, minimum_tflops=50.0, minimum_bandwidth_gb_s=20.0)
+
+  def test_quick_gpu_validation_runs_in_a_one_shot_process(self):
+    result = validate_gpus_isolated(gpu_inventory("none"))
+    self.assertEqual(result["status"], "not-applicable")
+
+  def test_quick_gpu_validation_propagates_worker_errors(self):
+    with self.assertRaisesRegex(ValidationError, "incomplete or unsupported"):
+      validate_gpus_isolated(gpu_inventory("unknown"))
 
   def test_missing_gpu_address_fails_before_performance_work(self):
     value = gpu_inventory()

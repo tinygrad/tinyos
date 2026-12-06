@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.gpu import validate_gpus
+from tinybox_validation.gpu import validate_gpus_isolated
 from tinybox_validation.system import validate_cpu, validate_disks, validate_raid, validate_memory, validate_pcie
 from tinybox_validation.progress import emit
 
@@ -47,7 +47,7 @@ def run_quick_validation(inventory=None, expectations=None, checks=None, selecte
     "memory": validate_memory,
     "disks": lambda: validate_disks(inventory),
     "raid": lambda: validate_raid(inventory),
-    "gpus": lambda: validate_gpus(inventory),
+    "gpus": lambda: validate_gpus_isolated(inventory),
     "pcie": lambda: validate_pcie(inventory, expectations),
   }
   for name in COMPONENTS:

@@ -1,6 +1,11 @@
-import math
 import contextlib
 import io
+import math
+import multiprocessing
+import os
+import queue
+import signal
+import threading
 import time
 
 from tinybox_validation.errors import ValidationError
@@ -205,3 +210,68 @@ def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, b
     performance_warnings=warnings,
   )
   return passed(backend=backend, model=model, **details)
+
+def _watch_isolated_parent(parent_pid):
+  while os.getppid() == parent_pid:
+    time.sleep(0.1)
+  try:
+    os.killpg(os.getpid(), signal.SIGKILL)
+  except ProcessLookupError:
+    pass
+
+def _isolated_gpu_process(parent_pid, channel, inventory, matrix_size, burn_rounds, copy_bytes, enforce_performance):
+  os.setsid()
+  threading.Thread(target=_watch_isolated_parent, args=(parent_pid,), daemon=True).start()
+  try:
+    result = validate_gpus(
+      inventory, matrix_size=matrix_size, burn_rounds=burn_rounds, copy_bytes=copy_bytes,
+      enforce_performance=enforce_performance,
+    )
+  except BaseException as error:
+    channel.put((False, error))
+  else:
+    channel.put((True, result))
+
+def _signal_isolated_process(process, signum):
+  if process.pid is None:
+    return
+  try:
+    os.killpg(process.pid, signum)
+  except ProcessLookupError:
+    pass
+
+def validate_gpus_isolated(
+  inventory, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=DEFAULT_COPY_BYTES,
+  enforce_performance=True, timeout=300,
+):
+  if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not 0 < timeout <= 3600:
+    raise ValidationError("isolated GPU validation timeout must be between 0 and 3600 seconds")
+  context = multiprocessing.get_context("spawn")
+  channel = context.Queue()
+  process = context.Process(
+    target=_isolated_gpu_process,
+    args=(os.getpid(), channel, inventory, matrix_size, burn_rounds, copy_bytes, enforce_performance),
+  )
+  process.start()
+  try:
+    process.join(timeout)
+    if process.is_alive():
+      raise ValidationError(f"GPU validation exceeded {timeout} seconds")
+    try:
+      success, value = channel.get(timeout=1)
+    except queue.Empty as error:
+      raise ValidationError(f"GPU validation exited unexpectedly with status {process.exitcode}") from error
+    if not success:
+      if isinstance(value, ValidationError):
+        raise value
+      raise ValidationError(f"GPU validation failed: {type(value).__name__}: {value}")
+    return value
+  finally:
+    if process.is_alive():
+      _signal_isolated_process(process, signal.SIGTERM)
+      process.join(0.1)
+    if process.is_alive():
+      _signal_isolated_process(process, signal.SIGKILL)
+      process.join(5)
+    process.join()
+    channel.close()
