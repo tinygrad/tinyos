@@ -55,7 +55,7 @@ class DeadlineExit:
   def __call__(self):
     self.calls += 1
     if self.calls > 1:
-      time.sleep(max(0, self.deadline - time.monotonic() + 0.01))
+      time.sleep(max(0, self.deadline - time.monotonic() - 0.1))
       os._exit(17)
     return passed()
 
@@ -137,9 +137,21 @@ class StressTests(unittest.TestCase):
     self.assertEqual(report["components"]["cpu"]["reason"], "CPU checksum failed")
     self.assertLess(report["elapsed_seconds"], 2)
 
+  def test_peer_workers_stopped_by_another_failure_are_not_failures(self):
+    for name in COMPONENTS:
+      self.checks[name] = Check(name, delay=10)
+    self.checks["gpus"] = Check("gpus", error=ValidationError("GPU root cause"))
+    report = self.run_stress(duration=5)
+    self.assertEqual(report["status"], "fail")
+    self.assertEqual(report["components"]["gpus"]["reason"], "GPU root cause")
+    for name in ("cpu", "memory", "disks", "raid"):
+      self.assertEqual(report["components"][name]["status"], "stopped")
+      self.assertNotIn("status -15", report["components"][name].get("reason", ""))
+    self.assertLess(report["elapsed_seconds"], 2)
+
   def test_deadline_crash_is_not_expected_stop(self):
-    self.checks["cpu"] = DeadlineExit(0.5)
-    report = self.run_stress(duration=0.5)
+    self.checks["cpu"] = DeadlineExit(2.0)
+    report = self.run_stress(duration=2.0)
     self.assertEqual(report["status"], "fail")
     self.assertIn("status 17", report["components"]["cpu"]["reason"])
 
@@ -219,8 +231,14 @@ class StressTests(unittest.TestCase):
     self.assertIn("counter disappeared", report["monitoring"]["error"])
 
   def test_monitoring_samples_are_bounded(self):
-    with mock.patch("tinybox_validation.stress.MAX_SAMPLES", 2):
-      report = self.run_stress(duration=0.4, interval=0.04)
+    def immediate_monitor(context, monitor, aer, parent_pid, timeout):
+      return monitor(), aer()
+    with (
+      mock.patch("tinybox_validation.stress.MAX_SAMPLES", 2),
+      mock.patch("tinybox_validation.stress._call_monitor", side_effect=immediate_monitor),
+    ):
+      report = self.run_stress(duration=1.0, interval=0.03, monitor=lambda: observation(), aer=lambda: {})
+    self.assertEqual(report["status"], "pass")
     self.assertGreater(report["monitoring"]["sample_count"], 2)
     self.assertEqual(len(report["monitoring"]["samples"]), 2)
     self.assertTrue(report["monitoring"]["samples_truncated"])

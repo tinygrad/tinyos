@@ -146,7 +146,17 @@ def _tinygrad_validation(
     "minimum_bandwidth_gb_s": minimum_bandwidth_gb_s,
   }
 
-def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=DEFAULT_COPY_BYTES):
+def _performance_warnings(details, minimum_tflops, minimum_bandwidth):
+  warnings = []
+  tflops = details.get("tflops_per_gpu")
+  if isinstance(tflops, (int, float)) and not isinstance(tflops, bool) and tflops < minimum_tflops:
+    warnings.append(f"GPU compute rate {tflops:.2f} TFLOPS/s per GPU is below the isolated {minimum_tflops:.2f} TFLOPS/s floor")
+  for pair, rate in details.get("bandwidth_gb_s", {}).items():
+    if isinstance(rate, (int, float)) and not isinstance(rate, bool) and rate < minimum_bandwidth:
+      warnings.append(f"GPU bandwidth {rate:.2f} GB/s for {pair} is below the isolated {minimum_bandwidth:.2f} GB/s floor")
+  return warnings
+
+def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=DEFAULT_COPY_BYTES, enforce_performance=True):
   gpus = inventory.get("gpus", {})
   if gpus.get("status") == "none":
     if gpus.get("count") != 0:
@@ -174,10 +184,24 @@ def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, b
     raise ValidationError(f"GPU copy buffers must be aligned and between 4096 and {MAX_COPY_BYTES} bytes")
   minimum_bandwidth = _link_bandwidth_floor(inventory)
   implementation = implementation or _tinygrad_validation
+  minimum_tflops = limits["minimum_tflops"]
   try:
-    details = implementation(backend, count, matrix_size, burn_rounds, copy_bytes, minimum_bandwidth_gb_s=minimum_bandwidth, **limits)
+    details = dict(implementation(
+      backend, count, matrix_size, burn_rounds, copy_bytes,
+      minimum_tflops=minimum_tflops if enforce_performance else 0.0,
+      minimum_bandwidth_gb_s=minimum_bandwidth if enforce_performance else 0.0,
+    ))
   except ValidationError:
     raise
   except Exception as error:
     raise ValidationError(f"GPU validation failed: {type(error).__name__}: {error}") from error
+  warnings = _performance_warnings(details, minimum_tflops, minimum_bandwidth)
+  if enforce_performance and warnings:
+    raise ValidationError(warnings[0])
+  details.update(
+    minimum_tflops=minimum_tflops,
+    minimum_bandwidth_gb_s=minimum_bandwidth,
+    performance_enforced=enforce_performance,
+    performance_warnings=warnings,
+  )
   return passed(backend=backend, model=model, **details)

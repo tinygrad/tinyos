@@ -55,6 +55,8 @@ def _workload_summary(workloads):
     bandwidth = _rate_summary(details.get("bandwidth_gb_s", {}).values(), " GB/s")
     if bandwidth:
       metrics.append(f"copy {bandwidth}")
+    if details.get("performance_warnings"):
+      metrics.append("below isolated floor")
     if metrics:
       parts.append(f"gpu r{gpu.get('rounds', '?')}: {', '.join(metrics)}")
   for name, label in (("disks", "disk"), ("raid", "RAID")):

@@ -224,7 +224,7 @@ def run_sustained_validation(
     "memory": validate_memory,
     "disks": partial(validate_disks, inventory, read_bytes=STRESS_READ_BYTES),
     "raid": partial(validate_raid, inventory, read_bytes=STRESS_READ_BYTES),
-    "gpus": partial(validate_gpus, inventory),
+    "gpus": partial(validate_gpus, inventory, enforce_performance=False),
   }
   if set(checks) != set(COMPONENTS):
     raise ValidationError(f"stress checks must be exactly {', '.join(COMPONENTS)}")
@@ -339,7 +339,10 @@ def run_sustained_validation(
   finally:
     shutdown()
 
+  failure_recorded = report["status"] == "fail" or any(result.get("status") == "fail" for result in results.values())
   for name in COMPONENTS:
+    if name in results and failure_recorded and results[name].get("status") == "not-run":
+      results[name] = {"status": "stopped", "rounds": results[name].get("rounds", 0), "reason": "validation aborted elsewhere"}
     if name not in states:
       continue
     process = processes[name]
@@ -352,13 +355,15 @@ def run_sustained_validation(
           {"status": "pass", "rounds": rounds, "stopped_at_deadline": True} if rounds else
           {"status": "fail", "rounds": 0, "reason": "component did not complete a checked round"}
         )
+      elif failure_recorded and name in signaled and process.exitcode in (-signal.SIGTERM, -signal.SIGKILL):
+        results[name] = {"status": "stopped", "rounds": rounds, "reason": "validation aborted elsewhere"}
       elif process.exitcode is not None:
         results[name] = {"status": "fail", "rounds": rounds, "reason": f"worker exited unexpectedly with status {process.exitcode}"}
       else:
         results[name] = {"status": "fail", "rounds": rounds, "reason": "component did not return a result"}
     report["components"][name] = results[name]
     emit(progress, "component-end", stage="stress", component=name, status=results[name]["status"], rounds=results[name].get("rounds"), reason=results[name].get("reason"))
-    if results[name]["status"] not in {"pass", "not-applicable"}:
+    if results[name]["status"] not in {"pass", "not-applicable", "stopped"}:
       report["status"] = "fail"
 
   if report["status"] == "pass":

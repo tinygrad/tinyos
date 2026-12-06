@@ -307,6 +307,24 @@ class GpuTests(unittest.TestCase):
     self.assertEqual(result["status"], "pass")
     implementation.assert_called_once_with("AMD", 4, 128, 1, 4096, minimum_tflops=50.0, minimum_bandwidth_gb_s=40.0)
 
+  def test_sustained_mode_warns_without_enforcing_isolated_floors(self):
+    implementation = mock.Mock(return_value={
+      "runtime_count": 4,
+      "copy_pairs": 12,
+      "tflops_per_gpu": 45.0,
+      "bandwidth_gb_s": {"AMD:0->AMD:1": 33.5, "AMD:1->AMD:0": 54.0},
+    })
+    result = validate_gpus(gpu_inventory(), implementation=implementation, enforce_performance=False)
+    implementation.assert_called_once_with("AMD", 4, 6144, 2, 256 * 1024 * 1024, minimum_tflops=0.0, minimum_bandwidth_gb_s=0.0)
+    self.assertEqual(result["status"], "pass")
+    details = result["details"]
+    self.assertEqual(details["minimum_tflops"], 50.0)
+    self.assertEqual(details["minimum_bandwidth_gb_s"], 40.0)
+    self.assertFalse(details["performance_enforced"])
+    self.assertEqual(len(details["performance_warnings"]), 2)
+    self.assertIn("45.00 TFLOPS", details["performance_warnings"][0])
+    self.assertIn("33.50 GB/s", details["performance_warnings"][1])
+
   def test_g5_x8_link_floor_is_20_gb_s(self):
     value = gpu_inventory()
     value["gpus"]["count"] = 14

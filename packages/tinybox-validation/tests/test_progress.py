@@ -64,6 +64,7 @@ class ProgressTests(unittest.TestCase):
       "gpus": {"rounds": 87, "last": {"details": {
         "tflops_per_gpu": 95.123,
         "bandwidth_gb_s": {"AMD:0->AMD:1": 33.53, "AMD:1->AMD:0": 54.47},
+        "performance_warnings": ["below isolated floor"],
       }}},
       "disks": {"rounds": 386, "last": {"details": {"reads": {
         "/dev/nvme1n1": {"sequential_read_mb_s": 1000},
@@ -80,7 +81,7 @@ class ProgressTests(unittest.TestCase):
         "temperatures_c": {}, "fans_rpm": {}, "workloads": workloads,
       })
     output = stream.getvalue()
-    self.assertIn("gpu r87: 95.123 TFLOPS/s/GPU, copy min/avg 33.53/44 GB/s", output)
+    self.assertIn("gpu r87: 95.123 TFLOPS/s/GPU, copy min/avg 33.53/44 GB/s, below isolated floor", output)
     self.assertIn("disk r386 read min/avg 1000/2000 MB/s", output)
     self.assertIn("RAID r640 read 12000 MB/s", output)
 
