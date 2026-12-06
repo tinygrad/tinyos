@@ -305,7 +305,7 @@ class GpuTests(unittest.TestCase):
     implementation = mock.Mock(return_value={"runtime_count": 4, "copy_pairs": 12})
     result = validate_gpus(gpu_inventory(), implementation=implementation, matrix_size=128, burn_rounds=1, copy_bytes=4096)
     self.assertEqual(result["status"], "pass")
-    implementation.assert_called_once_with("AMD", 4, 128, 1, 4096, minimum_tflops=10.0, minimum_bandwidth_gb_s=40.0)
+    implementation.assert_called_once_with("AMD", 4, 128, 1, 4096, minimum_tflops=50.0, minimum_bandwidth_gb_s=40.0)
 
   def test_g5_x8_link_floor_is_20_gb_s(self):
     value = gpu_inventory()
@@ -314,7 +314,7 @@ class GpuTests(unittest.TestCase):
     implementation = mock.Mock(return_value={"runtime_count": 14, "copy_pairs": 182})
     result = validate_gpus(value, implementation=implementation)
     self.assertEqual(result["status"], "pass")
-    implementation.assert_called_once_with("AMD", 14, 6144, 2, 256 * 1024 * 1024, minimum_tflops=10.0, minimum_bandwidth_gb_s=20.0)
+    implementation.assert_called_once_with("AMD", 14, 6144, 2, 256 * 1024 * 1024, minimum_tflops=50.0, minimum_bandwidth_gb_s=20.0)
 
   def test_gen4_link_floor_is_20_gb_s(self):
     value = gpu_inventory()
@@ -323,7 +323,7 @@ class GpuTests(unittest.TestCase):
     implementation = mock.Mock(return_value={"runtime_count": 4, "copy_pairs": 12})
     result = validate_gpus(value, implementation=implementation)
     self.assertEqual(result["status"], "pass")
-    implementation.assert_called_once_with("AMD", 4, 6144, 2, 256 * 1024 * 1024, minimum_tflops=10.0, minimum_bandwidth_gb_s=20.0)
+    implementation.assert_called_once_with("AMD", 4, 6144, 2, 256 * 1024 * 1024, minimum_tflops=50.0, minimum_bandwidth_gb_s=20.0)
 
   def test_missing_gpu_address_fails_before_performance_work(self):
     value = gpu_inventory()

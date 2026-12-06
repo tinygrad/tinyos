@@ -11,8 +11,8 @@ MAX_MATRIX_SIZE = 6144
 MAX_COPY_BYTES = 256 * 1024 * 1024
 DEFAULT_COPY_BYTES = MAX_COPY_BYTES
 PERFORMANCE_LIMITS = {
-  "9070xt": {"minimum_tflops": 10.0},
-  "r9700": {"minimum_tflops": 10.0},
+  "9070xt": {"minimum_tflops": 50.0},
+  "r9700": {"minimum_tflops": 50.0},
 }
 PCIE_PER_LANE_GB_S = {2.5: 0.25, 5.0: 0.5, 8.0: 1.0, 16.0: 2.0, 32.0: 4.0, 64.0: 8.0}
 LINK_BANDWIDTH_FRACTION = 0.625
