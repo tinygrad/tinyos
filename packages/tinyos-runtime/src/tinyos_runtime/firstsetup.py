@@ -72,6 +72,21 @@ def install_keys(home, content):
   atomic_text(authorized_keys, "\n".join(keys) + "\n", 0o600)
   return len(keys)
 
+def remove_provisioning_key(home):
+  authorized_keys = Path(home) / ".ssh" / "authorized_keys"
+  try:
+    content = authorized_keys.read_text(encoding="utf-8")
+  except FileNotFoundError:
+    return
+  lines = content.splitlines()
+  remaining = [line for line in lines if line.strip() != PROVISIONING_KEY]
+  if len(remaining) == len(lines):
+    return
+  if remaining:
+    atomic_text(authorized_keys, "\n".join(remaining) + "\n", 0o600)
+  else:
+    authorized_keys.unlink(missing_ok=True)
+
 def fetch_keys(source, username):
   url = f"https://{source}.com/{username}.keys"
   with urllib.request.urlopen(url, timeout=10) as response:
@@ -139,6 +154,7 @@ def firstsetup():
   home = Path.home()
   if not (home / MARKER_NAME).exists(): return 0
   try:
+    remove_provisioning_key(home)
     configure_timezone()
     configure_keys(home)
     maybe_upgrade()

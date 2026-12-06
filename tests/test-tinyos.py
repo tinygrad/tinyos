@@ -74,6 +74,10 @@ filesystem_size=$(df -B1 --output=size / | tail -n 1)
 test "$partition_size" -gt "{expected_min}"
 test "$filesystem_size" -gt "{expected_min}"
 grep -qw iommu=pt /proc/cmdline
+test "$(cat /etc/modules-load.d/vfio-pci.conf)" = "vfio-pci"
+test "$(cat /etc/modprobe.d/vfio-pci.conf)" = "options vfio-pci disable_idle_d3=1"
+test -d /sys/module/vfio_pci
+test "$(cat /sys/module/vfio_pci/parameters/disable_idle_d3)" = "1"
 nix --version
 nix store ping
 test "$(jq -r '.schema_version' /run/tinybox/hardware.json)" = 2
@@ -100,9 +104,18 @@ grep -q HOME/.bashrc /home/tiny/.profile
 printf 'ROOT_PARTITION_BYTES=%s\nROOT_FILESYSTEM_BYTES=%s\n' "$partition_size" "$filesystem_size"
 echo TINYOS_BOOT_"OK"
 """
-      child.sendline("sudo -n bash -c " + shlex.quote(checks))
-      child.expect("TINYOS_BOOT_OK", timeout=60)
-      child.expect(r"tiny@tinybox:.*\$ ")
+      chunks = [""]
+      for line in checks.splitlines(keepends=True):
+        if len(chunks[-1]) + len(line) > 1800:
+          chunks.append("")
+        chunks[-1] += line
+      for index, chunk in enumerate(chunks):
+        child.sendline("sudo -n bash -c " + shlex.quote(chunk))
+        if index < len(chunks) - 1:
+          child.expect(r"tiny@tinybox:.*\$ ")
+        else:
+          child.expect("TINYOS_BOOT_OK", timeout=60)
+          child.expect(r"tiny@tinybox:.*\$ ")
       child.sendline("getcap /usr/bin/ping | grep -q 'cap_net_raw=ep' && ping -c 1 -W 2 127.0.0.1 && echo UNPRIVILEGED_PING_\"OK\"")
       child.expect("UNPRIVILEGED_PING_OK", timeout=30)
       child.expect(r"tiny@tinybox:.*\$ ")

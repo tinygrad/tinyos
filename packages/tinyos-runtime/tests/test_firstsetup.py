@@ -5,7 +5,7 @@ from unittest import mock
 
 from tinyos_runtime.firstsetup import (
   MARKER_NAME, PROFILE_LINE, PROVISIONING_KEY,
-  complete, install_keys, revert, set_profile, valid_keys,
+  complete, firstsetup, install_keys, revert, set_profile, valid_keys,
 )
 
 
@@ -35,6 +35,30 @@ class FirstSetupTests(unittest.TestCase):
     self.assertEqual(authorized_keys.stat().st_mode & 0o777, 0o600)
     self.assertEqual(install_keys(self.home, ""), 0)
     self.assertFalse(authorized_keys.exists())
+
+  def test_firstsetup_removes_provisioning_key_before_interrupt(self):
+    (self.home / MARKER_NAME).touch()
+    authorized_keys = self.home / ".ssh" / "authorized_keys"
+    authorized_keys.parent.mkdir()
+    authorized_keys.write_text(PROVISIONING_KEY + "\n")
+    with mock.patch("tinyos_runtime.firstsetup.Path.home", return_value=self.home):
+      with mock.patch("tinyos_runtime.firstsetup.configure_timezone", side_effect=KeyboardInterrupt):
+        with mock.patch("tinyos_runtime.firstsetup.configure_keys") as configure:
+          self.assertEqual(firstsetup(), 1)
+    self.assertFalse(authorized_keys.exists())
+    configure.assert_not_called()
+
+  def test_firstsetup_preserves_custom_keys_when_interrupted(self):
+    (self.home / MARKER_NAME).touch()
+    authorized_keys = self.home / ".ssh" / "authorized_keys"
+    authorized_keys.parent.mkdir()
+    authorized_keys.write_text("custom-one\n" + PROVISIONING_KEY + "\ncustom-two\n")
+    with mock.patch("tinyos_runtime.firstsetup.Path.home", return_value=self.home):
+      with mock.patch("tinyos_runtime.firstsetup.configure_timezone", side_effect=KeyboardInterrupt):
+        with mock.patch("tinyos_runtime.firstsetup.configure_keys") as configure:
+          self.assertEqual(firstsetup(), 1)
+    self.assertEqual(authorized_keys.read_text(), "custom-one\ncustom-two\n")
+    configure.assert_not_called()
 
   def test_revert_restores_trigger_and_provisioning_key(self):
     authorized_keys = self.home / ".ssh" / "authorized_keys"
