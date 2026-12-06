@@ -55,8 +55,10 @@ class RunnerTests(unittest.TestCase):
     with (
       mock.patch("tinybox_provision.runner.execute_raid", side_effect=lambda *args: events.append("raid") or "not required"),
       mock.patch("tinybox_provision.bmc.derive_password", return_value="test-secret"),
+      mock.patch("tinybox_provision.runner.upload_provisioning_logs") as upload,
     ):
       first = run_provision(**self.arguments())
+      second = run_provision(**self.arguments())
     self.assertEqual(events, ["raid", "quick", "stress", "bmc", "notify"])
     self.assertEqual(first["status"], "complete")
     self.assertTrue(first["completion_displayed"])
@@ -69,12 +71,12 @@ class RunnerTests(unittest.TestCase):
     self.assertEqual(self.stress.call_args.kwargs["duration"], 0.1)
     self.assertIsNone(self.quick.call_args.args[1])
 
-    second = run_provision(**self.arguments())
     self.assertEqual(second, {"status": "already complete", "completion_displayed": False})
     self.assertEqual(self.credentials.read_text(), first_password)
     self.assertEqual(self.bmc_runner.call_count, 1)
     self.assertEqual(self.quick.call_count, 1)
     self.assertEqual(self.stress.call_count, 1)
+    upload.assert_called_once_with()
 
   def test_unknown_platform_skips_without_mutation(self):
     value = inventory("none")
@@ -136,13 +138,17 @@ class RunnerTests(unittest.TestCase):
   def test_new_credentials_are_removed_when_ipmi_apply_fails(self):
     self.write_inventory(inventory("none"))
     self.bmc_runner.return_value = subprocess.CompletedProcess([], 1, "", "access denied")
-    with mock.patch("tinybox_provision.bmc.derive_password", return_value="test-secret"):
+    with (
+      mock.patch("tinybox_provision.bmc.derive_password", return_value="test-secret"),
+      mock.patch("tinybox_provision.runner.upload_provisioning_logs") as upload,
+    ):
       with self.assertRaises(ProvisionError):
         run_provision(**self.arguments())
     self.quick.assert_called_once()
     self.stress.assert_called_once()
     self.assertFalse(self.credentials.exists())
     self.assertFalse(self.state.exists())
+    upload.assert_called_once_with()
 
   def test_concurrent_invocation_skips_without_mutation(self):
     with self.lock.open("a+") as lock:

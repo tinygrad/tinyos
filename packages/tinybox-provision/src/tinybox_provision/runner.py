@@ -10,6 +10,7 @@ from tinybox_provision.result import notify_result
 from tinybox_validation.quick import atomic_json, run_quick_validation
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, run_sustained_validation
 from tinybox_validation.progress import emit, provisioning_progress
+from tinybox_provision.logs import upload_provisioning_logs
 
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
 COMPLETION_MARKER = Path("/var/lib/tinybox/provision-complete")
@@ -135,4 +136,10 @@ def run_provision(*args, lock_path=DEFAULT_LOCK, **kwargs):
       return {"status": "already running", "completion_displayed": False}
     except OSError as error:
       raise ProvisionError(f"cannot acquire provisioning lock: {error}") from error
-    return _run_provision(*args, **kwargs)
+    state_path = Path(kwargs.get("state_path", COMPLETION_MARKER))
+    should_upload = not kwargs.get("raid_only", False) and (kwargs.get("force", False) or not state_path.exists())
+    try:
+      return _run_provision(*args, **kwargs)
+    finally:
+      if should_upload:
+        upload_provisioning_logs()

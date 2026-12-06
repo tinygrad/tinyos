@@ -91,14 +91,29 @@ def _lshw_memory_serials(runner):
         serials.add(serial)
   return sorted(serials)
 
-def derive_password(inventory, runner=subprocess.run, dmi_root="/sys/class/dmi/id"):
+def credential_inputs(inventory, runner=subprocess.run, dmi_root="/sys/class/dmi/id"):
   try:
     baseboard = _serial((Path(dmi_root) / "board_serial").read_text(encoding="utf-8"))
   except OSError:
     baseboard = None
-  dimms = _lshw_memory_serials(runner)
   boot_devices = [device for device in inventory.get("storage", {}).get("devices", []) if device.get("role") == "boot"]
   boot_serial = _serial(boot_devices[0].get("serial")) if len(boot_devices) == 1 else None
+  return {
+    "schema_version": 1,
+    "baseboard_serial": baseboard,
+    "dimm_serials": _lshw_memory_serials(runner),
+    "boot_nvme_serial": boot_serial,
+  }
+
+def password_from_credential_input(value):
+  if not isinstance(value, dict):
+    raise CredentialError("credential input must be a JSON object")
+  baseboard = _serial(value.get("baseboard_serial"))
+  raw_dimms = value.get("dimm_serials")
+  if not isinstance(raw_dimms, list):
+    raise CredentialError("credential input DIMM serials must be a list")
+  dimms = sorted({serial for item in raw_dimms if (serial := _serial(item)) is not None})
+  boot_serial = _serial(value.get("boot_nvme_serial"))
   if boot_serial is None:
     raise CredentialError("cannot derive BMC password without exactly one serialized boot NVMe")
   if baseboard is None and not dimms:
@@ -107,6 +122,9 @@ def derive_password(inventory, runner=subprocess.run, dmi_root="/sys/class/dmi/i
   identifiers.extend(f"dimm={serial}" for serial in dimms)
   identifiers.append(f"boot-nvme={boot_serial}")
   return hashlib.sha256(("\n".join(identifiers) + "\n").encode()).hexdigest()[:12]
+
+def derive_password(inventory, runner=subprocess.run, dmi_root="/sys/class/dmi/id"):
+  return password_from_credential_input(credential_inputs(inventory, runner, dmi_root))
 
 def ensure_credentials(path=DEFAULT_CREDENTIALS, inventory=None, runner=subprocess.run, dmi_root="/sys/class/dmi/id"):
   path = Path(path)
