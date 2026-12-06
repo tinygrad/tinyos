@@ -1,3 +1,5 @@
+import math
+import subprocess
 from pathlib import Path
 
 from tinybox_validation.errors import ValidationError
@@ -46,6 +48,32 @@ def _check_fault(path, description):
   value = _integer(path, description)
   if value:
     raise ValidationError(f"hardware fault reported by {path}")
+
+def _parse_ipmi_fans(output):
+  fans = {}
+  for line in output.splitlines():
+    fields = [field.strip() for field in line.split("|")]
+    if len(fields) < 3 or fields[2].lower() != "rpm":
+      continue
+    name = fields[0]
+    try:
+      speed = float(fields[1])
+    except ValueError as error:
+      raise ValidationError(f"invalid IPMI fan speed for {name or 'unnamed sensor'}: {fields[1]}") from error
+    if not name or not math.isfinite(speed) or speed < 0:
+      raise ValidationError(f"invalid IPMI fan speed for {name or 'unnamed sensor'}: {fields[1]}")
+    fans[_key("ipmi", name, fans)] = speed
+  return fans
+
+def observe_ipmi_fans(runner=subprocess.run):
+  try:
+    result = runner(["ipmitool", "sensor"], capture_output=True, text=True, check=False, timeout=10)
+  except (OSError, subprocess.TimeoutExpired) as error:
+    raise ValidationError(f"cannot read IPMI fan sensors: {error}") from error
+  if result.returncode != 0:
+    output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+    raise ValidationError(f"cannot read IPMI fan sensors: {output or f'ipmitool exited {result.returncode}'}")
+  return _parse_ipmi_fans(result.stdout)
 
 def observe_hwmon(root="/sys/class/hwmon", cpu_root="/sys/devices/system/cpu"):
   root = Path(root)

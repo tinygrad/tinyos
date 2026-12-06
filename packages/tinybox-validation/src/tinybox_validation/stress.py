@@ -10,13 +10,14 @@ from pathlib import Path
 
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.gpu import validate_gpus
-from tinybox_validation.monitor import observe_hwmon
+from tinybox_validation.monitor import observe_hwmon, observe_ipmi_fans
 from tinybox_validation.quick import timestamp
 from tinybox_validation.system import _aer_counters, _check_kernel_errors, validate_cpu, validate_disks, validate_raid, validate_memory
 from tinybox_validation.progress import emit
 
 DEFAULT_DURATION = 2 * 60 * 60
-DEFAULT_INTERVAL = 60
+DEFAULT_INTERVAL = 15
+STRESS_READ_BYTES = 256 * 1024 * 1024
 MAX_DURATION = 7 * 24 * 60 * 60
 ROUND_TIMEOUT = 300
 MONITOR_TIMEOUT = 30
@@ -29,6 +30,10 @@ class StressInterrupted(RuntimeError):
 
 def observe_system():
   observation = observe_hwmon()
+  try:
+    observation["fans_rpm"].update(observe_ipmi_fans())
+  except ValidationError as error:
+    observation["fan_error"] = str(error)
   _check_kernel_errors(subprocess.run)
   return observation
 
@@ -73,7 +78,7 @@ def _component_process(name, check, stop, state, results, parent_pid):
       if last.get("status") == "not-applicable":
         with state["lock"]:
           state["started"].value = 0
-        results.put((name, {"status": "not-applicable", "rounds": 0, "reason": last.get("reason", "not applicable")}))
+        results.put(("result", name, {"status": "not-applicable", "rounds": 0, "reason": last.get("reason", "not applicable")}))
         return
       if last.get("status") != "pass":
         raise ValidationError(last.get("reason") or f"{name} did not pass")
@@ -81,10 +86,14 @@ def _component_process(name, check, stop, state, results, parent_pid):
       with state["lock"]:
         state["rounds"].value = rounds
         state["started"].value = 0
+      results.put(("round", name, {"rounds": rounds, "last": last}))
   except Exception as error:
     with state["lock"]:
       state["started"].value = 0
-    results.put((name, {"status": "fail", "rounds": rounds, "reason": str(error) or type(error).__name__}))
+    result = {"status": "fail", "rounds": rounds, "reason": str(error) or type(error).__name__}
+    if last is not None:
+      result["last"] = last
+    results.put(("result", name, result))
     stop.set()
     return
   result = {"status": "pass" if rounds else "not-run", "rounds": rounds}
@@ -92,7 +101,7 @@ def _component_process(name, check, stop, state, results, parent_pid):
     result["reason"] = "component did not complete a checked round"
   if last is not None:
     result["last"] = last
-  results.put((name, result))
+  results.put(("result", name, result))
 
 def _monitor_process(monitor, aer, parent_pid, channel):
   _start_child(parent_pid)
@@ -138,13 +147,16 @@ def _call_monitor(context, monitor, aer, parent_pid, timeout):
     _kill_group(process)
     channel.close()
 
-def _collect_results(channel, results):
+def _collect_results(channel, results, latest):
   while True:
     try:
-      name, result = channel.get_nowait()
+      kind, name, value = channel.get_nowait()
     except queue.Empty:
       return
-    results[name] = result
+    if kind == "round":
+      latest[name] = value
+    else:
+      results[name] = value
 
 def _throttling_issue(baseline, current):
   if not isinstance(current, dict):
@@ -210,8 +222,8 @@ def run_sustained_validation(
   checks = checks or {
     "cpu": partial(validate_cpu, seconds=min(60, max(1, int(interval)))),
     "memory": validate_memory,
-    "disks": partial(validate_disks, inventory),
-    "raid": partial(validate_raid, inventory),
+    "disks": partial(validate_disks, inventory, read_bytes=STRESS_READ_BYTES),
+    "raid": partial(validate_raid, inventory, read_bytes=STRESS_READ_BYTES),
     "gpus": partial(validate_gpus, inventory),
   }
   if set(checks) != set(COMPONENTS):
@@ -222,6 +234,7 @@ def run_sustained_validation(
   stop = context.Event()
   channel = context.Queue()
   results = {}
+  latest = {}
   processes = {}
   states = {}
   signaled = set()
@@ -233,10 +246,12 @@ def run_sustained_validation(
 
   def sample():
     observation, counters = _call_monitor(context, monitor, aer, parent_pid, monitor_timeout)
+    _collect_results(channel, results, latest)
     value = dict(observation)
     value["timestamp"] = timestamp()
     value["elapsed_seconds"] = round(time.monotonic() - started, 3)
     value["aer_counters"] = counters
+    value["workloads"] = {name: dict(workload) for name, workload in latest.items()}
     throttled = _throttling_issue(samples[0].get("throttling", {}), value.get("throttling", {})) if samples else None
     if throttled:
       raise ValidationError(f"thermal throttling {throttled}")
@@ -246,7 +261,11 @@ def run_sustained_validation(
     else:
       samples[-1] = value
       report["monitoring"]["samples_truncated"] = True
-    emit(progress, "sample", stage="stress", requested_seconds=duration, elapsed_seconds=value["elapsed_seconds"], temperatures_c=value.get("temperatures_c", {}), fans_rpm=value.get("fans_rpm", {}))
+    emit(
+      progress, "sample", stage="stress", requested_seconds=duration, elapsed_seconds=value["elapsed_seconds"],
+      temperatures_c=value.get("temperatures_c", {}), fans_rpm=value.get("fans_rpm", {}),
+      fan_error=value.get("fan_error"), workloads=value["workloads"],
+    )
 
   def shutdown():
     stop.set()
@@ -264,7 +283,7 @@ def run_sustained_validation(
       process.join(5)
       if process.is_alive():
         survivors.add(name)
-    _collect_results(channel, results)
+    _collect_results(channel, results, latest)
 
   deadline = started + duration
   next_sample = started + interval
@@ -279,14 +298,14 @@ def run_sustained_validation(
 
     while not stop.is_set():
       now = time.monotonic()
-      _collect_results(channel, results)
+      _collect_results(channel, results, latest)
       next_timeout = min(deadline, next_sample) - now
       for name, process in processes.items():
         if name in results:
           continue
         if process.exitcode is not None:
           process.join(0.01)
-          _collect_results(channel, results)
+          _collect_results(channel, results, latest)
           if name not in results:
             results[name] = {"status": "fail", "rounds": states[name]["rounds"].value, "reason": f"worker exited unexpectedly with status {process.exitcode}"}
             stop.set()
@@ -319,7 +338,6 @@ def run_sustained_validation(
     report["monitoring"]["error"] = str(error) or type(error).__name__
   finally:
     shutdown()
-    channel.close()
 
   for name in COMPONENTS:
     if name not in states:
@@ -352,6 +370,7 @@ def run_sustained_validation(
     except Exception as error:
       report["status"] = "fail"
       report["monitoring"]["error"] = str(error) or type(error).__name__
+  channel.close()
   for signum, handler in previous_handlers.items():
     signal.signal(signum, handler)
 

@@ -1,10 +1,11 @@
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.monitor import observe_hwmon
+from tinybox_validation.monitor import observe_hwmon, observe_ipmi_fans
 
 
 class MonitorTests(unittest.TestCase):
@@ -79,6 +80,27 @@ class MonitorTests(unittest.TestCase):
     self.sensor("temp1_input", "not-a-number")
     with self.assertRaisesRegex(ValidationError, "invalid temperature"):
       observe_hwmon(self.root / "hwmon", self.root / "cpu")
+
+
+  def test_ipmi_rpm_sensors_are_case_fan_fallback(self):
+    output = """FAN1             | 4200.000   | RPM        | ok    | 600.000 | 600.000 | 600.000
+FAN2             | 4350.000   | RPM        | ok    | 600.000 | 600.000 | 600.000
+CPU Temp         | 35.000     | degrees C  | ok    | 0.000 | 0.000 | 0.000
+"""
+    runner = mock.Mock(return_value=subprocess.CompletedProcess(["ipmitool"], 0, output, ""))
+    result = observe_ipmi_fans(runner)
+    self.assertEqual(result, {"ipmi:FAN1": 4200, "ipmi:FAN2": 4350})
+    runner.assert_called_once_with(["ipmitool", "sensor"], capture_output=True, text=True, check=False, timeout=10)
+
+  def test_ipmi_sensor_failure_is_explicit(self):
+    runner = mock.Mock(return_value=subprocess.CompletedProcess(["ipmitool"], 1, "", "BMC unavailable"))
+    with self.assertRaisesRegex(ValidationError, "BMC unavailable"):
+      observe_ipmi_fans(runner)
+
+  def test_invalid_ipmi_fan_reading_is_rejected(self):
+    runner = mock.Mock(return_value=subprocess.CompletedProcess(["ipmitool"], 0, "FAN1 | na | RPM | ns\n", ""))
+    with self.assertRaisesRegex(ValidationError, "invalid IPMI fan speed"):
+      observe_ipmi_fans(runner)
 
 
 if __name__ == "__main__":

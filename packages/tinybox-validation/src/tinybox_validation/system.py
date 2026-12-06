@@ -161,7 +161,8 @@ def _check_kernel_errors(runner):
   if errors:
     raise ValidationError("kernel I/O errors: " + " | ".join(errors[:5]))
 
-def _read_only_checks(runner, path, read_bytes, block_size, random_reads):
+def _read_only_checks(runner, path, read_bytes, block_size, random_reads, clock=None):
+  clock = clock or time.perf_counter
   try:
     size = int(command(runner, ["blockdev", "--getsize64", path], timeout=15).strip())
   except ValueError as error:
@@ -169,10 +170,15 @@ def _read_only_checks(runner, path, read_bytes, block_size, random_reads):
   if size < block_size or read_bytes < block_size:
     raise ValidationError(f"block device is too small for aligned reads: {path}")
   sequential = min(read_bytes // block_size, size // block_size)
+  started = clock()
   command(runner, [
     "dd", f"if={path}", "of=/dev/null", "iflag=direct,fullblock",
     f"bs={block_size}", "skip=0", f"count={sequential}", "status=none",
   ], timeout=120)
+  sequential_seconds = clock() - started
+  if not math.isfinite(sequential_seconds) or sequential_seconds <= 0:
+    raise ValidationError(f"invalid sequential read timing for {path}")
+  sequential_bytes = sequential * block_size
   generator = random.Random(path)
   for _ in range(random_reads):
     skip = generator.randrange(size // block_size)
@@ -180,7 +186,13 @@ def _read_only_checks(runner, path, read_bytes, block_size, random_reads):
       "dd", f"if={path}", "of=/dev/null", "iflag=direct,fullblock",
       f"bs={block_size}", f"skip={skip}", "count=1", "status=none",
     ], timeout=120)
-  return {"sequential_bytes": sequential * block_size, "random_reads": random_reads, "block_size": block_size}
+  return {
+    "sequential_bytes": sequential_bytes,
+    "sequential_seconds": round(sequential_seconds, 6),
+    "sequential_read_mb_s": round(sequential_bytes / sequential_seconds / 1e6, 3),
+    "random_reads": random_reads,
+    "block_size": block_size,
+  }
 
 def _data_members(inventory):
   profile = inventory.get("policy", {}).get("raid_profile")
@@ -199,7 +211,7 @@ def _data_members(inventory):
   return profile, [f"/dev/{device['name']}" for device in devices]
 
 
-def validate_disks(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
+def validate_disks(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4, clock=None):
   profile, members = _data_members(inventory)
   if not members:
     return not_applicable("no data disks are configured")
@@ -213,7 +225,7 @@ def validate_disks(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024
     if warning != 0:
       raise ValidationError(f"NVMe critical warning is nonzero for {path}: {warning}")
   _check_kernel_errors(runner)
-  reads = {path: _read_only_checks(runner, path, read_bytes, block_size, random_reads) for path in members}
+  reads = {path: _read_only_checks(runner, path, read_bytes, block_size, random_reads, clock) for path in members}
   _check_kernel_errors(runner)
   return passed(members=members, reads=reads, kernel_io_errors=0)
 
@@ -225,7 +237,7 @@ def _mounted_array_path(runner):
   return source
 
 
-def validate_raid(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
+def validate_raid(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4, clock=None):
   profile, members = _data_members(inventory)
   if profile in RAW_PROFILES:
     return not_applicable("raw disk configuration; no mdadm array")
@@ -248,11 +260,11 @@ def validate_raid(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024,
   if missing:
     raise ValidationError(f"RAID members are missing: {', '.join(missing)}")
   _check_kernel_errors(runner)
-  reads = {array_path: _read_only_checks(runner, array_path, read_bytes, block_size, random_reads)}
+  reads = {array_path: _read_only_checks(runner, array_path, read_bytes, block_size, random_reads, clock)}
   _check_kernel_errors(runner)
   return passed(array=array_path, members=members, reads=reads, kernel_io_errors=0)
 
-def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4):
+def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 1024, block_size=1024 * 1024, random_reads=4, clock=None):
   profile = inventory.get("policy", {}).get("raid_profile")
   if profile == "none":
     return not_applicable("no RAID array is configured")
@@ -268,7 +280,7 @@ def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 102
     raise ValidationError("RAID member names are missing or ambiguous")
   members = [f"/dev/{device['name']}" for device in devices]
   if profile in RAW_PROFILES:
-    return validate_disks(inventory, runner, read_bytes, block_size, random_reads)
+    return validate_disks(inventory, runner, read_bytes, block_size, random_reads, clock)
   array_path = _mounted_array_path(runner)
   detail = command(runner, ["mdadm", "--detail", array_path])
   state = _detail_value(detail, "State").lower()
@@ -297,7 +309,7 @@ def validate_drives(inventory, runner=subprocess.run, read_bytes=16 * 1024 * 102
   _check_kernel_errors(runner)
   reads = {}
   for path in [array_path, *members]:
-    reads[path] = _read_only_checks(runner, path, read_bytes, block_size, random_reads)
+    reads[path] = _read_only_checks(runner, path, read_bytes, block_size, random_reads, clock)
   _check_kernel_errors(runner)
   return passed(array=array_path, members=members, reads=reads, kernel_io_errors=0)
 

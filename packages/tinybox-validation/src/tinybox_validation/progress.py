@@ -7,6 +7,46 @@ def emit(progress, event, **details):
 def _summarize(values, unit):
   return ", ".join(f"{key}={value:g}{unit}" for key, value in list(values.items())[:4]) or "unavailable"
 
+def _numbers(values):
+  return [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
+
+def _rate_summary(values, unit):
+  values = _numbers(values)
+  if not values:
+    return None
+  if len(values) == 1:
+    return f"{values[0]:g}{unit}"
+  return f"min/avg {min(values):g}/{sum(values) / len(values):g}{unit}"
+
+def _workload_details(workload):
+  return workload.get("last", {}).get("details", {})
+
+def _read_rates(workload):
+  reads = _workload_details(workload).get("reads", {})
+  return _numbers(read.get("sequential_read_mb_s") for read in reads.values())
+
+def _workload_summary(workloads):
+  parts = []
+  gpu = workloads.get("gpus")
+  if gpu:
+    details = _workload_details(gpu)
+    metrics = []
+    tflops = _numbers([details.get("tflops_per_gpu")])
+    if tflops:
+      metrics.append(f"{tflops[0]:g} TFLOPS/s/GPU")
+    bandwidth = _rate_summary(details.get("bandwidth_gb_s", {}).values(), " GB/s")
+    if bandwidth:
+      metrics.append(f"copy {bandwidth}")
+    if metrics:
+      parts.append(f"gpu r{gpu.get('rounds', '?')}: {', '.join(metrics)}")
+  for name, label in (("disks", "disk"), ("raid", "RAID")):
+    workload = workloads.get(name)
+    if workload:
+      rates = _rate_summary(_read_rates(workload), " MB/s")
+      if rates:
+        parts.append(f"{label} r{workload.get('rounds', '?')} read {rates}")
+  return "; ".join(parts)
+
 def human_progress(event, details):
   stage = details.get("stage", "validation")
   if event == "start":
@@ -21,10 +61,13 @@ def human_progress(event, details):
   elif event == "sample":
     temperatures = _summarize(details.get("temperatures_c", {}), "C")
     fans = _summarize(details.get("fans_rpm", {}), "rpm")
+    fan_error = f"; fan monitoring: {details['fan_error']}" if details.get("fan_error") else ""
+    workloads = _workload_summary(details.get("workloads", {}))
+    workload_suffix = f"; {workloads}" if workloads else ""
     print(
       f"stress: {details['elapsed_seconds']:g}/{details['requested_seconds']:g}s; "
       f"remaining {max(0, details['requested_seconds'] - details['elapsed_seconds']):g}s; "
-      f"temperatures {temperatures}; fans {fans}",
+      f"temperatures {temperatures}; fans {fans}{fan_error}{workload_suffix}",
       file=sys.stderr, flush=True,
     )
 

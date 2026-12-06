@@ -10,7 +10,7 @@ from unittest import mock
 
 from tinybox_validation.cli import main
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.stress import COMPONENTS, run_sustained_validation
+from tinybox_validation.stress import COMPONENTS, observe_system, run_sustained_validation
 from tinybox_validation.system import not_applicable, passed
 
 
@@ -104,6 +104,22 @@ class StressTests(unittest.TestCase):
     self.assertGreaterEqual(report["monitoring"]["sample_count"], 2)
     self.assertEqual(report["monitoring"]["samples"][0]["temperatures_c"], {"cpu": 65})
     self.assertIn("ended_at", report)
+    workloads = report["monitoring"]["samples"][-1]["workloads"]
+    self.assertEqual(set(workloads), set(COMPONENTS))
+    self.assertEqual(workloads["gpus"]["last"]["details"]["component"], "gpus")
+    self.assertGreaterEqual(workloads["gpus"]["rounds"], 1)
+
+  def test_bmc_fan_fallback_is_merged_into_system_observation(self):
+    base = observation()
+    base["fans_rpm"] = {}
+    with (
+      mock.patch("tinybox_validation.stress.observe_hwmon", return_value=base),
+      mock.patch("tinybox_validation.stress.observe_ipmi_fans", return_value={"ipmi:FAN1": 4200}),
+      mock.patch("tinybox_validation.stress._check_kernel_errors") as kernel,
+    ):
+      result = observe_system()
+    self.assertEqual(result["fans_rpm"], {"ipmi:FAN1": 4200})
+    kernel.assert_called_once()
 
   def test_not_applicable_components_do_not_spin(self):
     for name in ("disks", "raid", "gpus"):

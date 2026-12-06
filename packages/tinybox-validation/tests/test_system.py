@@ -117,6 +117,20 @@ class DriveTests(unittest.TestCase):
     self.assertEqual(list(result["details"]["reads"]), ["/dev/md0"])
     self.assertEqual(len([call for call in runner.calls if call[0] == "dd"]), 3)
 
+  def test_sequential_read_rate_is_measured_without_a_performance_floor(self):
+    runner = FakeRunner()
+    clock = mock.Mock(side_effect=[100.0, 100.5])
+    result = validate_raid(drive_inventory(), runner=runner, read_bytes=4 * 4096, block_size=4096, random_reads=2, clock=clock)
+    read = result["details"]["reads"]["/dev/md0"]
+    self.assertEqual(read["sequential_seconds"], 0.5)
+    self.assertEqual(read["sequential_read_mb_s"], 0.033)
+
+  def test_invalid_sequential_read_timing_is_rejected(self):
+    runner = FakeRunner()
+    clock = mock.Mock(side_effect=[100.0, 100.0])
+    with self.assertRaisesRegex(ValidationError, "invalid sequential read timing"):
+      validate_raid(drive_inventory(), runner=runner, read_bytes=4 * 4096, block_size=4096, random_reads=2, clock=clock)
+
   def test_kernel_assigned_md127_is_used_for_array_checks(self):
     for validator in (validate_raid, validate_drives):
       with self.subTest(validator=validator.__name__):
