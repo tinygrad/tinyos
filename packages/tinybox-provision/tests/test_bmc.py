@@ -1,3 +1,5 @@
+import hashlib
+import json
 import os
 import subprocess
 import tempfile
@@ -14,14 +16,43 @@ class BMCCredentialTests(unittest.TestCase):
     self.addCleanup(self.temporary.cleanup)
     self.path = Path(self.temporary.name) / "bmc_password"
 
-  def test_generated_credentials_are_root_only_and_idempotent(self):
-    first, created = ensure_credentials(self.path)
+  def test_deterministic_credentials_are_root_only_and_idempotent(self):
+    dmi = Path(self.temporary.name) / "dmi"
+    dmi.mkdir()
+    (dmi / "board_serial").write_text("BASEBOARD-SERIAL\n")
+    inventory = {"storage": {"devices": [{"role": "boot", "serial": "BOOT-NVME-SERIAL"}]}}
+    hardware = {"id": "core", "children": [{"id": "memory", "children": [
+      {"serial": "DIMM-2"}, {"serial": "Unknown"}, {"serial": "DIMM-1"}, {"serial": "DIMM-1"},
+    ]}]}
+    runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, json.dumps(hardware), ""))
+    first, created = ensure_credentials(self.path, inventory=inventory, runner=runner, dmi_root=dmi)
+    expected_payload = "baseboard=BASEBOARD-SERIAL\ndimm=DIMM-1\ndimm=DIMM-2\nboot-nvme=BOOT-NVME-SERIAL\n"
+    self.assertEqual(first, hashlib.sha256(expected_payload.encode()).hexdigest()[:12])
     self.assertTrue(created)
+    self.assertEqual(len(first), 12)
     self.assertEqual(self.path.stat().st_mode & 0o777, 0o600)
-    self.assertEqual(len(first), 16)
     second, created = ensure_credentials(self.path)
     self.assertFalse(created)
     self.assertEqual(second, first)
+    runner.assert_called_once_with(["lshw", "-json"], capture_output=True, text=True, check=False, timeout=30)
+
+  def test_derivation_requires_a_boot_nvme_serial(self):
+    dmi = Path(self.temporary.name) / "dmi"
+    dmi.mkdir()
+    (dmi / "board_serial").write_text("BASEBOARD-SERIAL\n")
+    runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "{}", ""))
+    with self.assertRaisesRegex(CredentialError, "boot NVMe"):
+      ensure_credentials(self.path, inventory={"storage": {"devices": []}}, runner=runner, dmi_root=dmi)
+    self.assertFalse(self.path.exists())
+
+  def test_derivation_requires_baseboard_or_dimm_serial(self):
+    dmi = Path(self.temporary.name) / "dmi"
+    dmi.mkdir()
+    inventory = {"storage": {"devices": [{"role": "boot", "serial": "BOOT-NVME-SERIAL"}]}}
+    runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "{}", ""))
+    with self.assertRaisesRegex(CredentialError, "baseboard or DIMM"):
+      ensure_credentials(self.path, inventory=inventory, runner=runner, dmi_root=dmi)
+    self.assertFalse(self.path.exists())
 
   def test_legacy_file_format_is_preserved(self):
     self.path.write_text("BMC_PASSWORD=legacy123\n")

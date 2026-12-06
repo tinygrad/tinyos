@@ -1,5 +1,6 @@
+import hashlib
+import json
 import os
-import secrets
 import shlex
 import subprocess
 import tempfile
@@ -53,11 +54,67 @@ def atomic_credentials(path, password):
     if os.path.exists(temporary):
       os.unlink(temporary)
 
-def ensure_credentials(path=DEFAULT_CREDENTIALS):
+def _walk_nodes(value):
+  if isinstance(value, list):
+    for child in value:
+      yield from _walk_nodes(child)
+  if isinstance(value, dict):
+    yield value
+    for child in value.get("children", []):
+      yield from _walk_nodes(child)
+
+def _serial(value):
+  if not isinstance(value, str):
+    return None
+  value = value.strip()
+  placeholders = {"", "unknown", "default string", "not specified", "to be filled by o.e.m.", "none", "null"}
+  return value if value.lower() not in placeholders else None
+
+def _lshw_memory_serials(runner):
+  try:
+    result = runner(["lshw", "-json"], capture_output=True, text=True, check=False, timeout=30)
+  except (OSError, subprocess.TimeoutExpired) as error:
+    raise CredentialError(f"cannot read DIMM serial numbers: {error}") from error
+  if result.returncode != 0:
+    output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+    raise CredentialError(f"cannot read DIMM serial numbers: {output or f'lshw exited {result.returncode}'}")
+  try:
+    hardware = json.loads(result.stdout)
+  except (TypeError, ValueError) as error:
+    raise CredentialError(f"invalid lshw JSON for DIMM serial numbers: {error}") from error
+  serials = set()
+  for node in _walk_nodes(hardware):
+    if node.get("id") != "memory":
+      continue
+    for module in node.get("children", []):
+      if serial := _serial(module.get("serial")):
+        serials.add(serial)
+  return sorted(serials)
+
+def derive_password(inventory, runner=subprocess.run, dmi_root="/sys/class/dmi/id"):
+  try:
+    baseboard = _serial((Path(dmi_root) / "board_serial").read_text(encoding="utf-8"))
+  except OSError:
+    baseboard = None
+  dimms = _lshw_memory_serials(runner)
+  boot_devices = [device for device in inventory.get("storage", {}).get("devices", []) if device.get("role") == "boot"]
+  boot_serial = _serial(boot_devices[0].get("serial")) if len(boot_devices) == 1 else None
+  if boot_serial is None:
+    raise CredentialError("cannot derive BMC password without exactly one serialized boot NVMe")
+  if baseboard is None and not dimms:
+    raise CredentialError("cannot derive BMC password without a baseboard or DIMM serial number")
+  identifiers = [f"baseboard={baseboard}"] if baseboard else []
+  identifiers.extend(f"dimm={serial}" for serial in dimms)
+  identifiers.append(f"boot-nvme={boot_serial}")
+  return hashlib.sha256(("\n".join(identifiers) + "\n").encode()).hexdigest()[:12]
+
+def ensure_credentials(path=DEFAULT_CREDENTIALS, inventory=None, runner=subprocess.run, dmi_root="/sys/class/dmi/id"):
   path = Path(path)
   if path.exists() or path.is_symlink():
     return read_credentials(path), False
-  password = secrets.token_urlsafe(12)
+  if inventory is None:
+    raise CredentialError("hardware inventory is required to derive BMC credentials")
+  password = derive_password(inventory, runner, dmi_root)
   atomic_credentials(path, password)
   return password, True
 

@@ -52,7 +52,10 @@ class RunnerTests(unittest.TestCase):
     self.stress.side_effect = lambda *args, **kwargs: events.append("stress") or {"status": "pass"}
     self.bmc_runner.side_effect = lambda *args, **kwargs: events.append("bmc") or subprocess.CompletedProcess([], 0, "success", "")
     self.notify.side_effect = lambda *args: events.append("notify") or True
-    with mock.patch("tinybox_provision.runner.execute_raid", side_effect=lambda *args: events.append("raid") or "not required"):
+    with (
+      mock.patch("tinybox_provision.runner.execute_raid", side_effect=lambda *args: events.append("raid") or "not required"),
+      mock.patch("tinybox_provision.bmc.derive_password", return_value="test-secret"),
+    ):
       first = run_provision(**self.arguments())
     self.assertEqual(events, ["raid", "quick", "stress", "bmc", "notify"])
     self.assertEqual(first["status"], "complete")
@@ -133,8 +136,9 @@ class RunnerTests(unittest.TestCase):
   def test_new_credentials_are_removed_when_ipmi_apply_fails(self):
     self.write_inventory(inventory("none"))
     self.bmc_runner.return_value = subprocess.CompletedProcess([], 1, "", "access denied")
-    with self.assertRaises(ProvisionError):
-      run_provision(**self.arguments())
+    with mock.patch("tinybox_provision.bmc.derive_password", return_value="test-secret"):
+      with self.assertRaises(ProvisionError):
+        run_provision(**self.arguments())
     self.quick.assert_called_once()
     self.stress.assert_called_once()
     self.assertFalse(self.credentials.exists())

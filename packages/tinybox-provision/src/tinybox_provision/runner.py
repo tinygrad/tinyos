@@ -91,7 +91,7 @@ def _run_provision(
   stress_report = sustained_validation(inventory, duration=stress_duration, interval=stress_interval, progress=validation_progress)
   require_validation_pass(stress_report, stress_report_path, "sustained stress", inventory)
 
-  password, created = ensure_credentials(credentials_path)
+  password, created = ensure_credentials(credentials_path, inventory=inventory)
   emit(validation_progress, "bmc-start", stage="provisioning")
 
   try:
