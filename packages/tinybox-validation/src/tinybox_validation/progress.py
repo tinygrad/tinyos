@@ -10,6 +10,24 @@ def _summarize(values, unit):
 def _numbers(values):
   return [value for value in values if isinstance(value, (int, float)) and not isinstance(value, bool)]
 
+def _temperature_summary(values):
+  groups = {}
+  for key, value in values.items():
+    groups.setdefault(key.split(":", 1)[0], []).append((key, value))
+  ordered = [chip for chip in ("k10temp", "coretemp", "amdgpu", "nvidia") if chip in groups]
+  ordered.extend(chip for chip in groups if chip not in ordered)
+  parts = []
+  for chip in ordered:
+    readings = groups[chip]
+    if chip == "k10temp":
+      tctl = [value for key, value in readings if key.split(":")[1] == "Tctl"]
+      parts.append(f"cpu(Tctl)={tctl[0]:g}C" if tctl else f"cpu(k10temp max)={max(value for _, value in readings):g}C")
+    elif chip == "coretemp":
+      parts.append(f"cpu(coretemp max)={max(value for _, value in readings):g}C")
+    else:
+      parts.append(f"{chip} max={max(value for _, value in readings):g}C")
+  return ", ".join(parts) or "unavailable"
+
 def _rate_summary(values, unit):
   values = _numbers(values)
   if not values:
@@ -59,7 +77,7 @@ def human_progress(event, details):
     reason = f" ({details['reason']})" if details.get("reason") else ""
     print(f"{stage}: {details['component']} {details['status']}{suffix}{reason}", file=sys.stderr, flush=True)
   elif event == "sample":
-    temperatures = _summarize(details.get("temperatures_c", {}), "C")
+    temperatures = _temperature_summary(details.get("temperatures_c", {}))
     fans = _summarize(details.get("fans_rpm", {}), "rpm")
     fan_error = f"; fan monitoring: {details['fan_error']}" if details.get("fan_error") else ""
     workloads = _workload_summary(details.get("workloads", {}))

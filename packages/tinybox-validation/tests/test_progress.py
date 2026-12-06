@@ -38,6 +38,27 @@ class ProgressTests(unittest.TestCase):
       human_progress("sample", {"stage": "stress", "elapsed_seconds": 120, "requested_seconds": 7200, "temperatures_c": {}, "fans_rpm": {}})
     self.assertIn("remaining 7080s", stream.getvalue())
 
+  def test_console_shows_cpu_and_per_chip_max_temperatures(self):
+    temperatures = {
+      "bnxt_en:temp1": 48,
+      "bnxt_en:temp1:2": 57,
+      "nvme:Composite": 18.85,
+      "nvme:Sensor 1": 47.85,
+      "k10temp:Tccd1": 46.125,
+      "k10temp:Tccd2": 47.625,
+      "k10temp:Tctl": 46.875,
+    }
+    stream = io.StringIO()
+    with redirect_stderr(stream):
+      human_progress("sample", {
+        "stage": "stress", "elapsed_seconds": 120, "requested_seconds": 7200,
+        "temperatures_c": temperatures, "fans_rpm": {},
+      })
+    output = stream.getvalue()
+    self.assertIn("temperatures cpu(Tctl)=46.875C", output)
+    self.assertIn("bnxt_en max=57C", output)
+    self.assertIn("nvme max=47.85C", output)
+
   def test_serial_progress_includes_live_gpu_and_disk_rates(self):
     workloads = {
       "gpus": {"rounds": 87, "last": {"details": {
