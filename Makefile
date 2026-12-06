@@ -9,6 +9,7 @@ help:
 	@echo "make tinyos           Build rootfs and disk image"
 	@echo "make test-tinyos      Run the offline boot and storage-growth test"
 	@echo "make test-runtime     Run unified runtime and maintained package tests"
+	@echo "make clean            Remove result/ only; keep downloads and Docker cache"
 
 rootfs:
 	bash build/scripts/build.sh rootfs
@@ -18,6 +19,9 @@ package:
 
 tinyos:
 	bash build/scripts/build.sh all
+
+clean:
+	rm -rf -- result
 
 test-tools:
 	docker build -f tests/Dockerfile -t $(TEST_IMAGE) tests
@@ -34,4 +38,4 @@ test-runtime: test-tools
 test-tinyos: test-tools
 	$(TEST_DOCKER) $(KVM_DEVICE) -v "$(CURDIR):/work" -w /work $(TEST_IMAGE) python3 tests/test-tinyos.py
 
-.PHONY: help rootfs package tinyos test-tools test-runtime test-tinyos
+.PHONY: help rootfs package tinyos clean test-tools test-runtime test-tinyos
