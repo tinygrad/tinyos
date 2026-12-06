@@ -30,6 +30,11 @@ class FakeTensor:
     return cls(1.0)
 
   @classmethod
+  def full(cls, shape, value, dtype=None, device=None):
+    cls.full_values.append((device, value))
+    return cls(value, device)
+
+  @classmethod
   def eye(cls, size, dtype=None):
     return cls(1.0, diagonal=True)
 
@@ -175,13 +180,13 @@ class GpuTests(unittest.TestCase):
     self.assertEqual(result["runtime_count"], 4)
     self.assertEqual(result["burn_rounds"], 1)
     self.assertEqual(result["copy_pairs"], 12)
-    self.assertEqual(len(FakeTensor.copies), 28)
+    self.assertEqual(len(FakeTensor.copies), 24)
     self.assertEqual(len(device.synchronized), 40)
     self.assertEqual(FakeTensor.matmul_calls, 32)
 
     self.assertLess(FakeTensor.operation_log.index(("clone", 2)), FakeTensor.operation_log.index(("shard", 2)))
-    self.assertEqual(FakeTensor.copy_values[4:6], [("AMD:0", "AMD:1", -1016.0), ("AMD:0", "AMD:1", 1016.0)])
-    self.assertIn(("AMD:1", "AMD:0", 2016.0), FakeTensor.copy_values)
+    self.assertEqual(FakeTensor.copy_values[:2], [("AMD:0", "AMD:1", -1000.0), ("AMD:0", "AMD:1", 1000.0)])
+    self.assertIn(("AMD:1", "AMD:0", 2000.0), FakeTensor.copy_values)
     self.assertEqual(len(result["bandwidth_gb_s"]), 12)
     self.assertEqual(result["burn_flops_per_gpu"], 1024)
     self.assertEqual(result["tflops_per_gpu"], 0.001)
@@ -189,7 +194,8 @@ class GpuTests(unittest.TestCase):
     self.assertEqual(result["bandwidth_gb_s"]["AMD:0->AMD:1"], 0.004)
     self.assertIn(("AMD:0", "AMD:1"), FakeTensor.copies)
     self.assertIn(("AMD:3", "AMD:0"), FakeTensor.copies)
-    self.assertEqual(FakeTensor.full_values, [(None, 256)] * 4)
+    self.assertIn(("AMD:0", 1000.0), FakeTensor.full_values)
+    self.assertIn(("AMD:3", 4000.0), FakeTensor.full_values)
 
 
   def test_bandwidth_uses_global_counters(self):
@@ -198,6 +204,13 @@ class GpuTests(unittest.TestCase):
       result = _tinygrad_validation("AMD", 2, matrix_size=4, burn_rounds=1, copy_bytes=4096)
     self.assertEqual(result["bandwidth_gb_s"]["AMD:0->AMD:1"], 0.004)
     self.assertIn("reset", FakeTensor.operation_log)
+
+  def test_zero_counter_is_rejected(self):
+    device = FakeDevice(2)
+    FakeGlobalCounters.next_time_sum_s = 0.0
+    with mock.patch.dict(sys.modules, {"tinygrad": fake_tinygrad(device)}):
+      with self.assertRaisesRegex(ValidationError, "invalid GPU copy timing"):
+        _tinygrad_validation("AMD", 2, matrix_size=4, burn_rounds=1, copy_bytes=4096)
 
   def test_multiple_burn_rounds_use_replay_and_are_checked_separately(self):
     device = FakeDevice(1)
@@ -215,7 +228,7 @@ class GpuTests(unittest.TestCase):
     with mock.patch.dict(sys.modules, {"tinygrad": fake_tinygrad(FakeDevice(4))}):
       with self.assertRaisesRegex(ValidationError, "Tensor.to copy check failed"):
         _tinygrad_validation("AMD", 4, matrix_size=4, burn_rounds=1, copy_bytes=4096)
-    self.assertEqual(len(FakeTensor.copies), 6)
+    self.assertEqual(len(FakeTensor.copies), 2)
 
   def test_skipped_burn_matmul_fails_checksum(self):
     FakeTensor.skip_matmul = True
@@ -250,7 +263,7 @@ class GpuTests(unittest.TestCase):
         _tinygrad_validation("AMD", 4, matrix_size=4, burn_rounds=1, copy_bytes=4096, minimum_tflops=10.0, clock=clock)
 
   def test_bandwidth_floor_failure_is_fatal(self):
-    clock = mock.Mock(side_effect=[0.0, 0.000001])
+    clock = mock.Mock(side_effect=[0.0, 0.000001, 0.0, 0.001, 0.0, 1.0])
     FakeGlobalCounters.next_time_sum_s = 1.0
     with mock.patch.dict(sys.modules, {"tinygrad": fake_tinygrad(FakeDevice(4))}):
       with self.assertRaisesRegex(ValidationError, "below the required 20.00 GB/s"):

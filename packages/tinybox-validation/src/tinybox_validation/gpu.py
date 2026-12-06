@@ -27,8 +27,8 @@ def _elapsed_seconds(clock, started):
     raise ValidationError("invalid GPU timing measurement")
   return elapsed
 
-def _pattern(Tensor, elements, dtype, device):
-  return Tensor.arange(256, dtype=dtype).to(device).repeat(elements // 256).realize()
+def _pattern(Tensor, elements, dtype, device, value):
+  return Tensor.full((elements,), value, dtype=dtype, device=device).contiguous().realize()
 
 def _link_bandwidth_floor(inventory):
   requirements = _derived_pcie_expectations(inventory)
@@ -97,18 +97,17 @@ def _tinygrad_validation(
   del first, second
 
   elements = copy_bytes // 4
-  patterns = [_pattern(Tensor, elements, dtypes.float32, device) for device in devices]
   copies = 0
   bandwidth = {}
-  for source_index, source in enumerate(patterns):
+  for source_index, device in enumerate(devices):
     tag = float((source_index + 1) * 1000)
-    tagged_source = (source + tag).realize()
+    tagged_source = _pattern(Tensor, elements, dtypes.float32, device, tag)
     for destination_index, destination in enumerate(devices):
       if destination_index == source_index:
         continue
-      expected = patterns[destination_index] + tag
-      # Prime with a different negative payload and force it to complete.
-      # Measure device execution time with GlobalCounters, as in bandwidth_test.py.
+      expected = _pattern(Tensor, elements, dtypes.float32, destination, tag)
+      # Match bandwidth_test.py's directly allocated contiguous buffers,
+      # using a different negative payload to prime the copy path.
       copied = (tagged_source * -1).to(destination).realize()
       Device[destination].synchronize()
       copied.abs().max().item()
