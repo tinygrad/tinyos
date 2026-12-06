@@ -11,6 +11,7 @@ class FakeTensor:
   n = 4
   copies = []
   copy_values = []
+  operation_log = []
   matmul_calls = 0
   full_values = []
   subtract_adjust = 0
@@ -44,6 +45,7 @@ class FakeTensor:
     return FakeTensor(self.value * multiplier, self.device, self.diagonal)
 
   def shard(self, devices, axis):
+    self.operation_log.append(("shard", self.value))
     self.devices = devices
     return self
 
@@ -57,6 +59,7 @@ class FakeTensor:
     return self
 
   def clone(self):
+    self.operation_log.append(("clone", self.value))
     return self
 
   def contiguous(self):
@@ -134,6 +137,7 @@ class GpuTests(unittest.TestCase):
     FakeTensor.full_values = []
     FakeTensor.subtract_adjust = 0
     FakeTensor.copy_delta = 0
+    FakeTensor.operation_log = []
     FakeTensor.copy_values = []
     FakeTensor.matmul_calls = 0
     FakeTensor.skip_matmul = False
@@ -149,6 +153,7 @@ class GpuTests(unittest.TestCase):
     self.assertEqual(len(FakeTensor.copies), 28)
     self.assertEqual(len(device.synchronized), 40)
     self.assertEqual(FakeTensor.matmul_calls, 32)
+    self.assertLess(FakeTensor.operation_log.index(("clone", 2)), FakeTensor.operation_log.index(("shard", 2)))
     self.assertEqual(FakeTensor.copy_values[4:6], [("AMD:0", "AMD:1", -1016.0), ("AMD:0", "AMD:1", 1016.0)])
     self.assertIn(("AMD:1", "AMD:0", 2016.0), FakeTensor.copy_values)
     self.assertEqual(len(result["bandwidth_gb_s"]), 12)

@@ -59,7 +59,7 @@ def _tinygrad_validation(
   second = (
     Tensor.eye(matrix_size, dtype=dtypes.half).reshape(1, matrix_size, matrix_size)
     .expand(expected_count, matrix_size, matrix_size) * 2
-  ).shard(devices=devices, axis=0).contiguous().clone()
+  ).clone().shard(devices=devices, axis=0).contiguous()
 
   @TinyJit
   def burn(left, right):
