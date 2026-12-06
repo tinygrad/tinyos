@@ -31,6 +31,26 @@ def resolve_commit(repository, branch, runner=subprocess.run):
     raise UpdateError(f"invalid commit returned by git ls-remote: {commit}")
   return commit
 
+def ensure_tool_links(bin_dir, tool_bin_dir):
+  bin_dir, tool_bin_dir = Path(bin_dir), Path(tool_bin_dir)
+  scripts = [script for script in sorted(tool_bin_dir.iterdir()) if script.name.startswith("tiny") and script.is_file() and script.stat().st_mode & 0o111]
+  if not scripts:
+    return
+  bin_dir.mkdir(parents=True, exist_ok=True)
+  for script in scripts:
+    destination = bin_dir / script.name
+    if destination == script:
+      continue
+    if destination.is_symlink():
+      if os.readlink(destination) == str(script):
+        continue
+    elif destination.exists():
+      continue
+    temporary = bin_dir / f".{script.name}.tmp-{os.getpid()}"
+    temporary.unlink(missing_ok=True)
+    os.symlink(script, temporary)
+    os.replace(temporary, destination)
+
 def update(repository=DEFAULT_REPOSITORY, branch=DEFAULT_BRANCH, commit=None, runner=subprocess.run, setup_command=None):
   commit = commit or resolve_commit(repository, branch, runner)
   if not re.fullmatch(r"[0-9a-fA-F]{40}", commit):
@@ -41,6 +61,7 @@ def update(repository=DEFAULT_REPOSITORY, branch=DEFAULT_BRANCH, commit=None, ru
   os.environ.setdefault("UV_TOOL_BIN_DIR", "/usr/local/bin")
   os.environ.setdefault("UV_PYTHON_INSTALL_DIR", "/usr/local/share/uv/python")
   run(["uv", "tool", "install", "--reinstall", source], runner, timeout=600)
+  ensure_tool_links(os.environ["UV_TOOL_BIN_DIR"], Path(sys.executable).parent)
   setup_command = setup_command or str(Path(sys.executable).with_name("tinyos-runtime-setup"))
   run([setup_command], runner, timeout=60)
   return commit
