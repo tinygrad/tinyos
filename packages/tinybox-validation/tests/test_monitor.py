@@ -97,8 +97,13 @@ CPU Temp         | 35.000     | degrees C  | ok    | 0.000 | 0.000 | 0.000
     with self.assertRaisesRegex(ValidationError, "BMC unavailable"):
       observe_ipmi_fans(runner)
 
-  def test_invalid_ipmi_fan_reading_is_rejected(self):
-    runner = mock.Mock(return_value=subprocess.CompletedProcess(["ipmitool"], 0, "FAN1 | na | RPM | ns\n", ""))
+  def test_unavailable_ipmi_fan_readings_do_not_hide_valid_fans(self):
+    output = "FAN1_1 | 4200.000 | RPM | ok\nFAN1_2 | na | RPM | ns\nFAN2_2 | N/A | RPM | ns\n"
+    runner = mock.Mock(return_value=subprocess.CompletedProcess(["ipmitool"], 0, output, ""))
+    self.assertEqual(observe_ipmi_fans(runner), {"ipmi:FAN1_1": 4200})
+
+  def test_malformed_ipmi_fan_reading_is_rejected(self):
+    runner = mock.Mock(return_value=subprocess.CompletedProcess(["ipmitool"], 0, "FAN1 | bogus | RPM | ns\n", ""))
     with self.assertRaisesRegex(ValidationError, "invalid IPMI fan speed"):
       observe_ipmi_fans(runner)
 

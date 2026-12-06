@@ -56,6 +56,8 @@ def _parse_ipmi_fans(output):
     if len(fields) < 3 or fields[2].lower() != "rpm":
       continue
     name = fields[0]
+    if fields[1].lower() in {"na", "n/a", "not readable", "disabled"}:
+      continue
     try:
       speed = float(fields[1])
     except ValueError as error:
