@@ -1,4 +1,6 @@
 import math
+import contextlib
+import io
 import time
 
 from tinybox_validation.errors import ValidationError
@@ -47,7 +49,7 @@ def _tinygrad_validation(
   if expected_count < 2 and minimum_bandwidth_gb_s > 0:
     raise ValidationError("GPU bandwidth validation requires at least two GPUs")
   try:
-    from tinygrad import Device, Tensor, TinyJit, dtypes
+    from tinygrad import Context, Device, GlobalCounters, Tensor, TinyJit, dtypes
   except ImportError as error:
     raise ValidationError(f"the preinstalled tinygrad validation dependency is unavailable: {error}") from error
   clock = clock or time.perf_counter
@@ -105,15 +107,19 @@ def _tinygrad_validation(
       if destination_index == source_index:
         continue
       expected = patterns[destination_index] + tag
-      # Prime with a different negative payload, then time only the checked
-      # source-tagged copy, excluding result readback.
+      # Prime with a different negative payload and force it to complete.
+      # Measure device execution time with GlobalCounters, as in bandwidth_test.py.
       copied = (tagged_source * -1).to(destination).realize()
       Device[destination].synchronize()
+      copied.abs().max().item()
       del copied
-      started = clock()
-      copied = tagged_source.to(destination).realize()
-      Device[destination].synchronize()
-      elapsed = _elapsed_seconds(clock, started)
+      GlobalCounters.reset()
+      with Context(DEBUG=2), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+        copied = tagged_source.to(destination).realize()
+        Device[destination].synchronize()
+      elapsed = GlobalCounters.time_sum_s
+      if not math.isfinite(elapsed) or elapsed <= 0:
+        raise ValidationError("invalid GPU copy timing")
       rate = copy_bytes / elapsed / 1e9
       bandwidth[f"{devices[source_index]}->{destination}"] = round(rate, 3)
       error = float((copied - expected).abs().max().item())
