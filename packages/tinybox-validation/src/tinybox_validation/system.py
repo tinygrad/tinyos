@@ -1,4 +1,4 @@
-import hashlib
+import zlib
 import json
 import math
 import multiprocessing
@@ -116,10 +116,10 @@ def memory_available(path):
   return int(match.group(1)) * 1024
 
 def _pattern_digest(pattern, size):
-  digest = hashlib.sha256()
+  digest = 0
   for offset in range(0, size, len(pattern)):
-    digest.update(pattern[:min(len(pattern), size - offset)])
-  return digest.digest()
+    digest = zlib.crc32(pattern[:min(len(pattern), size - offset)], digest)
+  return digest
 
 def _apply_memory_pattern(buffer, pattern, description, pattern_offset=0, digest_cache=None):
   offset_in_pattern = pattern_offset % len(pattern)
@@ -127,7 +127,7 @@ def _apply_memory_pattern(buffer, pattern, description, pattern_offset=0, digest
   for offset in range(0, len(buffer), len(pattern)):
     chunk = chunk_pattern[:min(len(pattern), len(buffer) - offset)]
     buffer[offset:offset + len(chunk)] = chunk
-  actual = hashlib.sha256(memoryview(buffer)).digest()
+  actual = zlib.crc32(memoryview(buffer))
   key = (pattern, offset_in_pattern, len(buffer))
   expected = digest_cache.get(key) if digest_cache is not None else None
   if expected is None:
