@@ -73,7 +73,8 @@ partition_size=$(blockdev --getsize64 "$root_source")
 filesystem_size=$(df -B1 --output=size / | tail -n 1)
 test "$partition_size" -gt "{expected_min}"
 test "$filesystem_size" -gt "{expected_min}"
-grep -qw iommu=pt /proc/cmdline
+grep -qw iommu=on /proc/cmdline
+grep -qw amd_iommu=force_isolation /proc/cmdline
 test "$(cat /etc/modules-load.d/vfio-pci.conf)" = "vfio-pci"
 test "$(cat /etc/modprobe.d/vfio-pci.conf)" = "options vfio-pci disable_idle_d3=1"
 test -d /sys/module/vfio_pci
