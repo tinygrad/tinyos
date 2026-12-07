@@ -1,10 +1,12 @@
 import sys
+import tempfile
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.gpu import _tinygrad_validation, validate_gpus, validate_gpus_isolated
+from tinybox_validation.gpu import _tinygrad_validation, configure_amd_addressing, raw_pci_path, validate_gpus, validate_gpus_isolated
 
 
 class FakeTensor:
@@ -350,6 +352,45 @@ class GpuTests(unittest.TestCase):
   def test_quick_gpu_validation_propagates_worker_errors(self):
     with self.assertRaisesRegex(ValidationError, "incomplete or unsupported"):
       validate_gpus_isolated(gpu_inventory("unknown"))
+
+  def test_raw_pci_path_detection_requires_no_iommu_groups(self):
+    value = gpu_inventory()
+    with tempfile.TemporaryDirectory() as temporary:
+      root = Path(temporary)
+      for device in value["gpus"]["devices"]:
+        (root / device["address"]).mkdir()
+      self.assertTrue(raw_pci_path(value, root))
+      (root / value["gpus"]["devices"][0]["address"] / "iommu_group").mkdir()
+      self.assertFalse(raw_pci_path(value, root))
+
+  def test_high_bar_patch_applies_only_to_raw_path_and_gfx12(self):
+    from tinygrad.runtime.autogen.am import am
+    class FakeGMC:
+      def __init__(self):
+        self.adev = types.SimpleNamespace(ip_ver={am.GC_HWIP: (12, 0, 1)})
+        self.address_space_mask = (1 << 44) - 1
+    value = gpu_inventory()
+    with tempfile.TemporaryDirectory() as temporary:
+      root = Path(temporary)
+      for device in value["gpus"]["devices"]:
+        (root / device["address"]).mkdir()
+      with mock.patch("tinygrad.runtime.support.am.ip.AM_GMC", FakeGMC):
+        self.assertTrue(configure_amd_addressing(value, root))
+        self.assertTrue(configure_amd_addressing(value, root))
+        self.assertEqual(FakeGMC().address_space_mask, (1 << 48) - 1)
+      (root / value["gpus"]["devices"][0]["address"] / "iommu_group").mkdir()
+      self.assertFalse(configure_amd_addressing(value, root))
+    class FakeGMC11:
+      def __init__(self):
+        self.adev = types.SimpleNamespace(ip_ver={am.GC_HWIP: (11, 0, 0)})
+        self.address_space_mask = (1 << 44) - 1
+    with tempfile.TemporaryDirectory() as temporary:
+      root = Path(temporary)
+      for device in value["gpus"]["devices"]:
+        (root / device["address"]).mkdir()
+      with mock.patch("tinygrad.runtime.support.am.ip.AM_GMC", FakeGMC11):
+        self.assertTrue(configure_amd_addressing(value, root))
+        self.assertEqual(FakeGMC11().address_space_mask, (1 << 44) - 1)
 
   def test_missing_gpu_address_fails_before_performance_work(self):
     value = gpu_inventory()

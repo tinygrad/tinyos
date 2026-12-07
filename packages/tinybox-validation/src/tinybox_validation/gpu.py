@@ -7,6 +7,7 @@ import queue
 import signal
 import threading
 import time
+from pathlib import Path
 
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.system import _derived_pcie_expectations, not_applicable, passed
@@ -161,6 +162,28 @@ def _performance_warnings(details, minimum_tflops, minimum_bandwidth):
       warnings.append(f"GPU bandwidth {rate:.2f} GB/s for {pair} is below the isolated {minimum_bandwidth:.2f} GB/s floor")
   return warnings
 
+def raw_pci_path(inventory, pci_root="/sys/bus/pci/devices"):
+  root = Path(pci_root)
+  devices = inventory.get("gpus", {}).get("devices", [])
+  return bool(devices) and all(not (root / device["address"] / "iommu_group").exists() for device in devices)
+
+def configure_amd_addressing(inventory, pci_root="/sys/bus/pci/devices"):
+  """Allow gfx12+ high physical addresses only on the raw, non-IOMMU path."""
+  if not raw_pci_path(inventory, pci_root):
+    return False
+  from tinygrad.runtime.autogen.am import am
+  from tinygrad.runtime.support.am.ip import AM_GMC
+  if getattr(AM_GMC, "_tinybox_high_bar_patch", False):
+    return True
+  original_init = AM_GMC.__init__
+  def patched_init(self):
+    original_init(self)
+    if self.adev.ip_ver[am.GC_HWIP][0] >= 12:
+      self.address_space_mask = (1 << 48) - 1
+  AM_GMC.__init__ = patched_init
+  AM_GMC._tinybox_high_bar_patch = True
+  return True
+
 def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=DEFAULT_COPY_BYTES, enforce_performance=True):
   gpus = inventory.get("gpus", {})
   if gpus.get("status") == "none":
@@ -189,6 +212,8 @@ def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, b
     raise ValidationError(f"GPU copy buffers must be aligned and between 4096 and {MAX_COPY_BYTES} bytes")
   minimum_bandwidth = _link_bandwidth_floor(inventory)
   implementation = implementation or _tinygrad_validation
+  if implementation is _tinygrad_validation:
+    configure_amd_addressing(inventory)
   minimum_tflops = limits["minimum_tflops"]
   try:
     details = dict(implementation(
