@@ -7,7 +7,7 @@ from unittest import mock
 
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.system import (
-  _apply_memory_pattern, check_cpu_batch, validate_cpu, validate_drives, validate_disks, validate_raid,
+  _apply_memory_pattern, _pattern_digest, check_cpu_batch, validate_cpu, validate_drives, validate_disks, validate_raid,
   validate_memory, validate_pcie, _derived_pcie_expectations,
 )
 
@@ -87,6 +87,17 @@ class CpuMemoryTests(unittest.TestCase):
     self.assertEqual(result["details"]["bytes"], 573440)
     self.assertEqual(result["details"]["chunk_size"], 4096)
     self.assertEqual(result["details"]["chunks"], 140)
+
+  def test_memory_chunk_digests_are_reused(self):
+    with tempfile.TemporaryDirectory() as temporary:
+      meminfo = Path(temporary) / "meminfo"
+      meminfo.write_text("MemTotal: 16384 kB\nMemAvailable: 8192 kB\n")
+      with mock.patch("tinybox_validation.system.MEMORY_CHUNK_SIZE", 1024 * 1024):
+        with mock.patch("tinybox_validation.system.MEMORY_WORKERS", 1):
+          with mock.patch("tinybox_validation.system._pattern_digest", wraps=_pattern_digest) as pattern_digest:
+            result = validate_memory(meminfo)
+    self.assertEqual(result["details"]["chunks"], 5)
+    self.assertEqual(pattern_digest.call_count, 8)
 
   def test_memory_checksum_mismatch_is_fatal(self):
     with mock.patch("tinybox_validation.system._pattern_digest", return_value=b"incorrect"):

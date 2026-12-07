@@ -7,6 +7,7 @@ import random
 import re
 import subprocess
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from tinybox_validation.errors import ValidationError
@@ -120,17 +121,24 @@ def _pattern_digest(pattern, size):
     digest.update(pattern[:min(len(pattern), size - offset)])
   return digest.digest()
 
-def _apply_memory_pattern(buffer, pattern, description, pattern_offset=0):
+def _apply_memory_pattern(buffer, pattern, description, pattern_offset=0, digest_cache=None):
   offset_in_pattern = pattern_offset % len(pattern)
   chunk_pattern = pattern[offset_in_pattern:] + pattern[:offset_in_pattern]
   for offset in range(0, len(buffer), len(pattern)):
     chunk = chunk_pattern[:min(len(pattern), len(buffer) - offset)]
     buffer[offset:offset + len(chunk)] = chunk
   actual = hashlib.sha256(memoryview(buffer)).digest()
-  if actual != _pattern_digest(chunk_pattern, len(buffer)):
+  key = (pattern, offset_in_pattern, len(buffer))
+  expected = digest_cache.get(key) if digest_cache is not None else None
+  if expected is None:
+    expected = _pattern_digest(chunk_pattern, len(buffer))
+    if digest_cache is not None:
+      digest_cache[key] = expected
+  if actual != expected:
     raise ValidationError(f"memory checksum mismatch for {description}")
 
 MEMORY_CHUNK_SIZE = 1024 * 1024 * 1024
+MEMORY_WORKERS = 4
 
 def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
   if not 0.50 <= fraction <= 0.60:
@@ -146,19 +154,19 @@ def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
     ("pseudorandom", random.Random(0).randbytes(block_size)),
   ]
   try:
-    for description, pattern in patterns:
-      digest = hashlib.sha256()
-      for offset in range(0, size, MEMORY_CHUNK_SIZE):
-        buffer = bytearray(min(MEMORY_CHUNK_SIZE, size - offset))
-        _apply_memory_pattern(buffer, pattern, description, offset)
-        digest.update(buffer)
-        del buffer
-      if digest.digest() != _pattern_digest(pattern, size):
-        raise ValidationError(f"memory checksum mismatch for {description}")
+    with ThreadPoolExecutor(max_workers=MEMORY_WORKERS) as executor:
+      for description, pattern in patterns:
+        expected_digests = {}
+        def check_chunk(offset):
+          buffer = bytearray(min(MEMORY_CHUNK_SIZE, size - offset))
+          _apply_memory_pattern(buffer, pattern, description, offset, expected_digests)
+        offsets = range(0, size, MEMORY_CHUNK_SIZE)
+        for start in range(0, len(offsets), MEMORY_WORKERS):
+          list(executor.map(check_chunk, offsets[start:start + MEMORY_WORKERS]))
   except MemoryError as error:
     raise ValidationError(f"cannot allocate bounded memory buffer of {MEMORY_CHUNK_SIZE} bytes") from error
   chunks = (size + MEMORY_CHUNK_SIZE - 1) // MEMORY_CHUNK_SIZE
-  return passed(bytes=size, fraction=fraction, chunk_size=MEMORY_CHUNK_SIZE, chunks=chunks, patterns=[name for name, _ in patterns])
+  return passed(bytes=size, fraction=fraction, chunk_size=MEMORY_CHUNK_SIZE, chunks=chunks, workers=MEMORY_WORKERS, patterns=[name for name, _ in patterns])
 
 
 def _detail_value(detail, name):
