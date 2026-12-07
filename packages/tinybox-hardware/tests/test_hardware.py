@@ -141,6 +141,14 @@ class HardwareTest(unittest.TestCase):
     self.assertEqual(inventory["policy"]["gpu_stack"], "rocm")
     self.assertEqual(inventory["detection_status"], "known")
 
+  def test_g4_motherboard_is_recognized(self):
+    self.fixture.close()
+    self.fixture = Fixture("ROMED16QM3")
+    inventory = self.fixture.detect()
+    self.assertEqual(inventory["platform"], "g4")
+    self.assertEqual(inventory["motherboard"], "ROMED16QM3")
+    self.assertEqual(inventory["sources"]["platform"], "observed")
+
   def test_factory_declared_g4_9070xt_and_4x4_storage(self):
     self.fixture.close()
     self.fixture = Fixture("UNMAPPED-G4-BOARD")

@@ -1,6 +1,9 @@
 {
   "version": 1,
   "motherboards": {
+    "ROMED16QM3": {
+      "platform": "g4"
+    },
     "GENOAD24QM32-2L2T/BCM": {
       "platform": "g5"
     }
