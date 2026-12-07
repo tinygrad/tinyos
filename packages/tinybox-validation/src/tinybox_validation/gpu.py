@@ -175,12 +175,12 @@ def configure_amd_addressing(inventory, pci_root="/sys/bus/pci/devices"):
   from tinygrad.runtime.support.am.ip import AM_GMC
   if getattr(AM_GMC, "_tinybox_high_bar_patch", False):
     return True
-  original_init = AM_GMC.__init__
-  def patched_init(self, *args, **kwargs):
-    original_init(self, *args, **kwargs)
+  original_init_sw = AM_GMC.init_sw
+  def patched_init_sw(self, *args, **kwargs):
+    original_init_sw(self, *args, **kwargs)
     if self.adev.ip_ver[am.GC_HWIP][0] >= 12:
       self.address_space_mask = (1 << 48) - 1
-  AM_GMC.__init__ = patched_init
+  AM_GMC.init_sw = patched_init_sw
   AM_GMC._tinybox_high_bar_patch = True
   return True
 

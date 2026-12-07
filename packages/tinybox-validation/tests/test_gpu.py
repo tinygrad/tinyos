@@ -368,6 +368,7 @@ class GpuTests(unittest.TestCase):
     class FakeGMC:
       def __init__(self, adev):
         self.adev = adev
+      def init_sw(self):
         self.address_space_mask = (1 << 44) - 1
     value = gpu_inventory()
     with tempfile.TemporaryDirectory() as temporary:
@@ -377,12 +378,15 @@ class GpuTests(unittest.TestCase):
       with mock.patch("tinygrad.runtime.support.am.ip.AM_GMC", FakeGMC):
         self.assertTrue(configure_amd_addressing(value, root))
         self.assertTrue(configure_amd_addressing(value, root))
-        self.assertEqual(FakeGMC(types.SimpleNamespace(ip_ver={am.GC_HWIP: (12, 0, 1)})).address_space_mask, (1 << 48) - 1)
+        instance = FakeGMC(types.SimpleNamespace(ip_ver={am.GC_HWIP: (12, 0, 1)}))
+        instance.init_sw()
+        self.assertEqual(instance.address_space_mask, (1 << 48) - 1)
       (root / value["gpus"]["devices"][0]["address"] / "iommu_group").mkdir()
       self.assertFalse(configure_amd_addressing(value, root))
     class FakeGMC11:
       def __init__(self, adev):
         self.adev = adev
+      def init_sw(self):
         self.address_space_mask = (1 << 44) - 1
     with tempfile.TemporaryDirectory() as temporary:
       root = Path(temporary)
@@ -390,7 +394,9 @@ class GpuTests(unittest.TestCase):
         (root / device["address"]).mkdir()
       with mock.patch("tinygrad.runtime.support.am.ip.AM_GMC", FakeGMC11):
         self.assertTrue(configure_amd_addressing(value, root))
-        self.assertEqual(FakeGMC11(types.SimpleNamespace(ip_ver={am.GC_HWIP: (11, 0, 0)})).address_space_mask, (1 << 44) - 1)
+        instance = FakeGMC11(types.SimpleNamespace(ip_ver={am.GC_HWIP: (11, 0, 0)}))
+        instance.init_sw()
+        self.assertEqual(instance.address_space_mask, (1 << 44) - 1)
 
   def test_missing_gpu_address_fails_before_performance_work(self):
     value = gpu_inventory()
