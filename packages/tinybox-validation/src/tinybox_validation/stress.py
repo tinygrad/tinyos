@@ -12,7 +12,7 @@ from tinybox_validation.errors import ValidationError
 from tinybox_validation.gpu import validate_gpus
 from tinybox_validation.monitor import observe_hwmon, observe_ipmi_fans
 from tinybox_validation.quick import timestamp
-from tinybox_validation.system import _aer_counters, _check_kernel_errors, validate_cpu, validate_disks, validate_raid, validate_memory
+from tinybox_validation.system import MEMORY_PATTERN_NAMES, _aer_counters, _check_kernel_errors, validate_cpu, validate_disks, validate_raid, validate_memory
 from tinybox_validation.progress import emit
 
 DEFAULT_DURATION = 2 * 60 * 60
@@ -27,6 +27,15 @@ COMPONENTS = ("cpu", "memory", "disks", "raid", "gpus")
 
 class StressInterrupted(RuntimeError):
   pass
+
+class SustainedMemoryCheck:
+  def __init__(self):
+    self.round = 0
+
+  def __call__(self):
+    pattern_index = self.round % len(MEMORY_PATTERN_NAMES)
+    self.round += 1
+    return validate_memory(pattern_index=pattern_index)
 
 def observe_system():
   observation = observe_hwmon()
@@ -221,7 +230,7 @@ def run_sustained_validation(
 
   checks = checks or {
     "cpu": partial(validate_cpu, seconds=min(60, max(1, int(interval)))),
-    "memory": validate_memory,
+    "memory": SustainedMemoryCheck(),
     "disks": partial(validate_disks, inventory, read_bytes=STRESS_READ_BYTES),
     "raid": partial(validate_raid, inventory, read_bytes=STRESS_READ_BYTES),
     "gpus": partial(validate_gpus, inventory, enforce_performance=False),

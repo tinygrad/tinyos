@@ -10,7 +10,7 @@ from unittest import mock
 
 from tinybox_validation.cli import main
 from tinybox_validation.errors import ValidationError
-from tinybox_validation.stress import COMPONENTS, observe_system, run_sustained_validation
+from tinybox_validation.stress import COMPONENTS, SustainedMemoryCheck, observe_system, run_sustained_validation
 from tinybox_validation.system import not_applicable, passed
 
 
@@ -93,6 +93,13 @@ class StressTests(unittest.TestCase):
     )
     arguments.update(kwargs)
     return run_sustained_validation(self.inventory, **arguments)
+
+  def test_memory_patterns_rotate_between_sustained_rounds(self):
+    with mock.patch("tinybox_validation.stress.validate_memory", side_effect=lambda pattern_index: passed(pattern_index=pattern_index)) as validate:
+      check = SustainedMemoryCheck()
+      for _ in range(5):
+        self.assertEqual(check()["status"], "pass")
+    self.assertEqual([call.kwargs["pattern_index"] for call in validate.call_args_list], [0, 1, 2, 3, 0])
 
   def test_components_repeat_and_monitoring_is_reported(self):
     report = self.run_stress()

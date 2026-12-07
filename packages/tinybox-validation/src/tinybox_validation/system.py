@@ -139,10 +139,13 @@ def _apply_memory_pattern(buffer, pattern, description, pattern_offset=0, digest
 
 MEMORY_CHUNK_SIZE = 1024 * 1024 * 1024
 MEMORY_WORKERS = 4
+MEMORY_PATTERN_NAMES = ("zeros", "ones", "alternating", "pseudorandom")
 
-def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
+def validate_memory(meminfo="/proc/meminfo", fraction=0.55, pattern_index=None):
   if not 0.50 <= fraction <= 0.60:
     raise ValidationError("memory validation allocation must be 50-60% of MemAvailable")
+  if pattern_index is not None and (not isinstance(pattern_index, int) or isinstance(pattern_index, bool) or not 0 <= pattern_index < len(MEMORY_PATTERN_NAMES)):
+    raise ValidationError("memory pattern index is invalid")
   size = int(memory_available(meminfo) * fraction) // 4096 * 4096
   if size < 4096:
     raise ValidationError("insufficient MemAvailable for bounded memory validation")
@@ -153,6 +156,8 @@ def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
     ("alternating", b"\xaa" * block_size),
     ("pseudorandom", random.Random(0).randbytes(block_size)),
   ]
+  if pattern_index is not None:
+    patterns = [patterns[pattern_index]]
   try:
     with ThreadPoolExecutor(max_workers=MEMORY_WORKERS) as executor:
       for description, pattern in patterns:
