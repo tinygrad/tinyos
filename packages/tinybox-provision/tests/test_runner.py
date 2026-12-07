@@ -30,6 +30,7 @@ class RunnerTests(unittest.TestCase):
     self.runner = FakeRunner()
     self.bmc_runner = mock.Mock(return_value=subprocess.CompletedProcess([], 0, "success", ""))
     self.notify = mock.Mock(return_value=True)
+    self.host_keys = mock.Mock(return_value="generated")
     self.quick = mock.Mock(return_value={"status": "pass"})
     self.stress = mock.Mock(return_value={"status": "pass"})
     upload_environment = mock.patch.dict(os.environ, {"TINYBOX_LOG_URL": "off"})
@@ -42,7 +43,7 @@ class RunnerTests(unittest.TestCase):
       fstab_path=self.fstab, mountpoint_path=self.mountpoint,
       runner=self.runner, bmc_runner=self.bmc_runner, notify=self.notify, state_path=self.state,
       quick_report_path=self.quick_report, stress_report_path=self.stress_report,
-      quick_validation=self.quick, sustained_validation=self.stress,
+      quick_validation=self.quick, sustained_validation=self.stress, host_keys=self.host_keys,
       stress_duration=0.1, stress_interval=0.01, lock_path=self.lock, validation_progress=None,
     )
 
@@ -52,6 +53,7 @@ class RunnerTests(unittest.TestCase):
   def test_full_run_orders_raid_validation_bmc_and_completion(self):
     self.write_inventory(inventory("none"))
     events = []
+    self.host_keys.side_effect = lambda: events.append("ssh-host-keys") or "generated"
     self.quick.side_effect = lambda *args, **kwargs: events.append("quick") or {"status": "pass"}
     self.stress.side_effect = lambda *args, **kwargs: events.append("stress") or {"status": "pass"}
     self.bmc_runner.side_effect = lambda *args, **kwargs: events.append("bmc") or subprocess.CompletedProcess([], 0, "success", "")
@@ -63,9 +65,10 @@ class RunnerTests(unittest.TestCase):
     ):
       first = run_provision(**self.arguments())
       second = run_provision(**self.arguments())
-    self.assertEqual(events, ["raid", "quick", "stress", "bmc", "notify"])
+    self.assertEqual(events, ["ssh-host-keys", "raid", "quick", "stress", "bmc", "notify"])
     self.assertEqual(first["status"], "complete")
     self.assertTrue(first["completion_displayed"])
+    self.assertEqual(first["operations"]["ssh-host-keys"]["result"], "generated")
     self.assertEqual(first["operations"]["quick-validation"]["status"], "pass")
     self.assertEqual(first["operations"]["sustained-stress"]["status"], "pass")
     self.assertTrue(self.quick_report.exists())
@@ -80,6 +83,7 @@ class RunnerTests(unittest.TestCase):
     self.assertEqual(self.bmc_runner.call_count, 1)
     self.assertEqual(self.quick.call_count, 1)
     self.assertEqual(self.stress.call_count, 1)
+    self.host_keys.assert_called_once_with()
     upload.assert_called_once_with()
 
   def test_unknown_platform_skips_without_mutation(self):
@@ -179,6 +183,7 @@ class RunnerTests(unittest.TestCase):
     self.bmc_runner.assert_not_called()
     self.assertFalse(self.credentials.exists())
     self.assertFalse(self.state.exists())
+    self.host_keys.assert_not_called()
 
   def test_forced_raid_reruns_reconciliation_past_marker(self):
     self.write_inventory(inventory("none"))
@@ -197,6 +202,7 @@ class RunnerTests(unittest.TestCase):
     self.assertFalse(self.credentials.exists())
     self.quick.assert_not_called()
     self.stress.assert_not_called()
+    self.host_keys.assert_not_called()
 
   def test_bare_cli_runs_provisioning(self):
     with mock.patch("tinybox_provision.cli.run_provision", return_value={"status": "complete"}) as run, mock.patch("builtins.print"):

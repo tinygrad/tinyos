@@ -10,6 +10,8 @@ else
   update-initramfs -u -k "$kernel_version"
 fi
 
+rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+
 printf '%s\n' \
   "TINYOS_IMAGE_VERSION=${IMAGE_VERSION}" \
   "TINYOS_UBUNTU_BASE=${UBUNTU_BASE_VERSION}" \

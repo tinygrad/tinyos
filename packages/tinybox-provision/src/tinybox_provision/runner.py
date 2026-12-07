@@ -11,6 +11,7 @@ from tinybox_validation.quick import atomic_json, run_quick_validation
 from tinybox_validation.stress import DEFAULT_DURATION, DEFAULT_INTERVAL, run_sustained_validation
 from tinybox_validation.progress import emit, provisioning_progress
 from tinybox_provision.logs import upload_provisioning_logs
+from tinybox_provision.hostkeys import ensure_ssh_host_keys
 
 DEFAULT_INVENTORY = Path("/run/tinybox/hardware.json")
 COMPLETION_MARKER = Path("/var/lib/tinybox/provision-complete")
@@ -65,6 +66,7 @@ def _run_provision(
   stress_duration=DEFAULT_DURATION,
   stress_interval=DEFAULT_INTERVAL,
   validation_progress=provisioning_progress,
+  host_keys=ensure_ssh_host_keys,
   raid_only=False,
   force=False,
 ):
@@ -76,6 +78,7 @@ def _run_provision(
   if inventory.get("status", {}).get("platform") != "known":
     return unsupported(inventory)
   # Firmware updates are disabled for now.
+  host_key_result = None if raid_only else host_keys()
   raid_plan = inspect_raid(inventory, runner, force=force)
   raid_result = execute_raid(raid_plan, inventory, runner, fstab_path, mountpoint_path)
   if raid_only:
@@ -115,6 +118,7 @@ def _run_provision(
     "status": "complete",
     "completion_displayed": completion_displayed,
     "operations": {
+      "ssh-host-keys": {"result": host_key_result},
       "bmc-credentials": {"credentials": "created" if created else "reused", "result": bmc_result},
       "raid": {"profile": raid_plan.profile, "result": raid_result},
       "quick-validation": {"report": str(quick_report_path), "status": quick_report["status"]},
