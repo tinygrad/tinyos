@@ -416,8 +416,19 @@ def _aer_counters(sysfs):
     raise ValidationError("PCIe AER counters are unavailable")
   return counters
 
+def _host_pcie_device(device):
+  device = Path(device).resolve()
+  chain = [device]
+  for parent in device.parents:
+    if not re.fullmatch(r"(?:[0-9a-f]{4}:)?[0-9a-f]{2}:[0-9a-f]{2}\.[0-7]", parent.name, re.IGNORECASE):
+      break
+    chain.append(parent)
+  # The last PCI device is the host root port. The preceding device owns the
+  # external link, which can differ from a GPU's integrated downstream link.
+  return chain[-2] if len(chain) > 1 else device
+
 def _read_pcie_link(address, sysfs):
-  device = Path(sysfs) / address
+  device = _host_pcie_device(Path(sysfs) / address)
   try:
     width = int((device / "current_link_width").read_text(encoding="utf-8").strip())
     speed_text = (device / "current_link_speed").read_text(encoding="utf-8").strip()
@@ -452,4 +463,7 @@ def validate_pcie(inventory, expectations=None, sysfs="/sys/bus/pci/devices"):
         f"expected x{requirement['width']} at {requirement['speed_gt_s']} GT/s"
       )
     links[address] = {"width": width, "speed_gt_s": speed}
+    host_device = _host_pcie_device(root / address)
+    if host_device.name != address:
+      links[address]["host_address"] = host_device.name
   return passed(links=links, aer_counters=_aer_counters(root), expectation_source=expectation_source)

@@ -273,6 +273,23 @@ class PcieTests(unittest.TestCase):
     self.assertEqual(result["details"]["links"][self.address]["width"], 16)
     self.assertEqual(result["details"]["aer_counters"][self.address]["aer_dev_correctable"], 0)
 
+  def test_gpu_internal_link_does_not_hide_slower_host_uplink(self):
+    address = "0000:03:00.0"
+    upstream = self.root / "pci0000:00/0000:00:01.1/0000:01:00.0"
+    device = upstream / "0000:02:00.0" / address
+    device.mkdir(parents=True)
+    (upstream / "current_link_width").write_text("16\n")
+    (upstream / "current_link_speed").write_text("16.0 GT/s PCIe\n")
+    (device / "current_link_width").write_text("16\n")
+    (device / "current_link_speed").write_text("32.0 GT/s PCIe\n")
+    (device / "aer_dev_correctable").write_text("RxErr 0\nBadTLP 0\n")
+    (self.root / address).symlink_to(device, target_is_directory=True)
+    inventory = {"gpus": {"status": "known", "count": 1, "devices": [{"address": address}]}}
+    expectations = {"devices": {address: {"width": 16, "speed_gt_s": 16}}}
+    result = validate_pcie(inventory, expectations, self.root)
+    self.assertEqual(result["details"]["links"][address]["speed_gt_s"], 16)
+    self.assertEqual(result["details"]["links"][address]["host_address"], "0000:01:00.0")
+
   def test_link_mismatch_is_fatal(self):
     (self.device / "current_link_width").write_text("8\n")
     with self.assertRaisesRegex(ValidationError, "link mismatch"):
