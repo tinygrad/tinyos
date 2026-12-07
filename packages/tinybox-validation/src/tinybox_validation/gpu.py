@@ -1,13 +1,14 @@
 import contextlib
+import errno
 import io
 import math
 import multiprocessing
 import os
 import queue
 import signal
+import subprocess
 import threading
 import time
-from pathlib import Path
 
 from tinybox_validation.errors import ValidationError
 from tinybox_validation.system import _derived_pcie_expectations, not_applicable, passed
@@ -162,26 +163,32 @@ def _performance_warnings(details, minimum_tflops, minimum_bandwidth):
       warnings.append(f"GPU bandwidth {rate:.2f} GB/s for {pair} is below the isolated {minimum_bandwidth:.2f} GB/s floor")
   return warnings
 
-def raw_pci_path(inventory, pci_root="/sys/bus/pci/devices"):
-  root = Path(pci_root)
-  devices = inventory.get("gpus", {}).get("devices", [])
-  return bool(devices) and all(not (root / device["address"] / "iommu_group").exists() for device in devices)
-
-def configure_amd_addressing(inventory, pci_root="/sys/bus/pci/devices"):
-  """Allow gfx12+ high physical addresses only on the raw, non-IOMMU path."""
-  if not raw_pci_path(inventory, pci_root):
+def configure_amd_kfd(inventory):
+  """Use KFD on 9070XT instead of the raw high-BAR/P2P path."""
+  if inventory.get("gpus", {}).get("model") != "9070xt":
     return False
-  from tinygrad.runtime.autogen.am import am
-  from tinygrad.runtime.support.am.ip import AM_GMC
-  if getattr(AM_GMC, "_tinybox_high_bar_patch", False):
+  from tinygrad.runtime.autogen import kfd
+  if getattr(kfd, "_tinybox_kfd_debug_timeout_patch", False):
     return True
-  original_init_sw = AM_GMC.init_sw
-  def patched_init_sw(self, *args, **kwargs):
-    original_init_sw(self, *args, **kwargs)
-    if self.adev.ip_ver[am.GC_HWIP][0] >= 12:
-      self.address_space_mask = (1 << 48) - 1
-  AM_GMC.init_sw = patched_init_sw
-  AM_GMC._tinybox_high_bar_patch = True
+  try:
+    result = subprocess.run(["modprobe", "amdgpu", "runpm=0"], capture_output=True, text=True, check=False, timeout=60)
+  except (OSError, subprocess.TimeoutExpired) as error:
+    raise ValidationError(f"cannot load amdgpu for KFD: {error}") from error
+  if result.returncode != 0:
+    output = "\n".join(part.strip() for part in (result.stdout, result.stderr) if part and part.strip())
+    raise ValidationError(f"cannot load amdgpu with runtime PM disabled: {output or f'modprobe exited {result.returncode}'}")
+  original_runtime_enable = kfd.AMDKFD_IOC_RUNTIME_ENABLE
+  def runtime_enable(*args, **kwargs):
+    try:
+      return original_runtime_enable(*args, **kwargs)
+    except OSError as error:
+      if error.errno == errno.ETIMEDOUT:
+        return None
+      raise
+  kfd.AMDKFD_IOC_RUNTIME_ENABLE = runtime_enable
+  kfd._tinybox_kfd_debug_timeout_patch = True
+  from tinygrad.helpers import DEV
+  DEV.value = "KFD+AMD"
   return True
 
 def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, burn_rounds=2, copy_bytes=DEFAULT_COPY_BYTES, enforce_performance=True):
@@ -213,7 +220,7 @@ def validate_gpus(inventory, implementation=None, matrix_size=MAX_MATRIX_SIZE, b
   minimum_bandwidth = _link_bandwidth_floor(inventory)
   implementation = implementation or _tinygrad_validation
   if implementation is _tinygrad_validation:
-    configure_amd_addressing(inventory)
+    configure_amd_kfd(inventory)
   minimum_tflops = limits["minimum_tflops"]
   try:
     details = dict(implementation(
