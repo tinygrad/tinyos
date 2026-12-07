@@ -120,13 +120,17 @@ def _pattern_digest(pattern, size):
     digest.update(pattern[:min(len(pattern), size - offset)])
   return digest.digest()
 
-def _apply_memory_pattern(buffer, pattern, description):
+def _apply_memory_pattern(buffer, pattern, description, pattern_offset=0):
+  offset_in_pattern = pattern_offset % len(pattern)
+  chunk_pattern = pattern[offset_in_pattern:] + pattern[:offset_in_pattern]
   for offset in range(0, len(buffer), len(pattern)):
-    chunk = pattern[:min(len(pattern), len(buffer) - offset)]
+    chunk = chunk_pattern[:min(len(pattern), len(buffer) - offset)]
     buffer[offset:offset + len(chunk)] = chunk
   actual = hashlib.sha256(memoryview(buffer)).digest()
-  if actual != _pattern_digest(pattern, len(buffer)):
+  if actual != _pattern_digest(chunk_pattern, len(buffer)):
     raise ValidationError(f"memory checksum mismatch for {description}")
+
+MEMORY_CHUNK_SIZE = 1024 * 1024 * 1024
 
 def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
   if not 0.50 <= fraction <= 0.60:
@@ -135,19 +139,27 @@ def validate_memory(meminfo="/proc/meminfo", fraction=0.55):
   if size < 4096:
     raise ValidationError("insufficient MemAvailable for bounded memory validation")
   block_size = min(1024 * 1024, size)
+  patterns = [
+    ("zeros", bytes(block_size)),
+    ("ones", b"\xff" * block_size),
+    ("alternating", b"\xaa" * block_size),
+    ("pseudorandom", random.Random(0).randbytes(block_size)),
+  ]
   try:
-    buffer = bytearray(size)
-    patterns = [
-      ("zeros", bytes(block_size)),
-      ("ones", b"\xff" * block_size),
-      ("alternating", b"\xaa" * block_size),
-      ("pseudorandom", random.Random(0).randbytes(block_size)),
-    ]
     for description, pattern in patterns:
-      _apply_memory_pattern(buffer, pattern, description)
+      digest = hashlib.sha256()
+      for offset in range(0, size, MEMORY_CHUNK_SIZE):
+        buffer = bytearray(min(MEMORY_CHUNK_SIZE, size - offset))
+        _apply_memory_pattern(buffer, pattern, description, offset)
+        digest.update(buffer)
+        del buffer
+      if digest.digest() != _pattern_digest(pattern, size):
+        raise ValidationError(f"memory checksum mismatch for {description}")
   except MemoryError as error:
-    raise ValidationError(f"cannot allocate bounded memory buffer of {size} bytes") from error
-  return passed(bytes=size, fraction=fraction, patterns=[name for name, _ in patterns])
+    raise ValidationError(f"cannot allocate bounded memory buffer of {MEMORY_CHUNK_SIZE} bytes") from error
+  chunks = (size + MEMORY_CHUNK_SIZE - 1) // MEMORY_CHUNK_SIZE
+  return passed(bytes=size, fraction=fraction, chunk_size=MEMORY_CHUNK_SIZE, chunks=chunks, patterns=[name for name, _ in patterns])
+
 
 def _detail_value(detail, name):
   match = re.search(rf"^\s*{re.escape(name)}\s*:\s*(.+?)\s*$", detail, re.MULTILINE)

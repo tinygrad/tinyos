@@ -78,6 +78,16 @@ class CpuMemoryTests(unittest.TestCase):
     self.assertEqual(result["details"]["fraction"], 0.55)
     self.assertEqual(len(result["details"]["patterns"]), 4)
 
+  def test_memory_chunking_covers_full_range(self):
+    with tempfile.TemporaryDirectory() as temporary:
+      meminfo = Path(temporary) / "meminfo"
+      meminfo.write_text("MemTotal: 2048 kB\nMemAvailable: 1024 kB\n")
+      with mock.patch("tinybox_validation.system.MEMORY_CHUNK_SIZE", 4096):
+        result = validate_memory(meminfo)
+    self.assertEqual(result["details"]["bytes"], 573440)
+    self.assertEqual(result["details"]["chunk_size"], 4096)
+    self.assertEqual(result["details"]["chunks"], 140)
+
   def test_memory_checksum_mismatch_is_fatal(self):
     with mock.patch("tinybox_validation.system._pattern_digest", return_value=b"incorrect"):
       with self.assertRaisesRegex(ValidationError, "memory checksum mismatch"):
