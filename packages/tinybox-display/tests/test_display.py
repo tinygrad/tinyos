@@ -8,7 +8,7 @@ from unittest import mock
 
 from tinybox_display.client import encode_command
 from tinybox_display.bmc import bmc_ip, read_bmc_password
-from tinybox_display.service import SleepScreen, StatusScreen, WelcomeScreen, display_enabled, downsample, parse_command
+from tinybox_display.service import PagedText, SleepScreen, StatusScreen, WelcomeScreen, display_enabled, downsample, parse_command, wrap_display_lines
 from tinybox_display.stats import InventoryGPUStats, Stats
 
 
@@ -110,6 +110,22 @@ class BMCTests(unittest.TestCase):
 
 
 class LayoutTests(unittest.TestCase):
+  def test_text_wraps_within_display_columns(self):
+    wrapped = wrap_display_lines(["x" * 50, "short", ""])
+    self.assertEqual(wrapped, ["x" * 24, "x" * 24, "x" * 2, "short", ""])
+    self.assertTrue(all(len(line) <= 24 for line in wrapped))
+
+  def test_long_text_rotates_through_complete_pages(self):
+    clock = mock.Mock(return_value=100.0)
+    with mock.patch("tinybox_display.service.Text", side_effect=lambda text, *args, **kwargs: mock.Mock(text=text)):
+      screen = PagedText(["x" * 170], clock=clock)
+      self.assertEqual(len(screen.pages), 2)
+      screen.blit(mock.Mock())
+      self.assertEqual(screen.screen.text, "\n".join(["x" * 24] * 7))
+      clock.return_value = 103.1
+      screen.blit(mock.Mock())
+      self.assertEqual(screen.screen.text, "x" * 2)
+
   def test_downsample_averages_cpu_buckets(self):
     self.assertEqual(downsample([0, 100, 50, 50], 2), [50, 50])
     self.assertEqual(downsample([], 2), [0, 0])

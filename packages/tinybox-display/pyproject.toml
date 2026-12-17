@@ -14,6 +14,7 @@ dependencies = [
 
 [project.scripts]
 tinybox-display = "tinybox_display.cli:main"
+tinybox-indicate = "tinybox_display.indicate:main"
 
 [tool.uv.sources]
 tinyturing = { path = "../tinyturing" }

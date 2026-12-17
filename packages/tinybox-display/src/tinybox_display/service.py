@@ -6,6 +6,7 @@ import signal
 import socket
 import threading
 import time
+import textwrap
 from enum import Enum
 from importlib.resources import files
 from pathlib import Path
@@ -62,6 +63,37 @@ def downsample(values, size):
     chunk = values[start:end]
     result.append(sum(chunk) / len(chunk) if chunk else 0)
   return result
+
+TEXT_COLUMNS = 24
+TEXT_ROWS = 7
+
+def wrap_display_lines(lines, columns=TEXT_COLUMNS):
+  wrapped = []
+  for line in lines:
+    wrapped.extend(textwrap.wrap(
+      str(line), width=columns, break_long_words=True, break_on_hyphens=False,
+    ) or [""])
+  return wrapped or [""]
+
+class PagedText:
+  def __init__(self, lines, clock=time.monotonic, page_seconds=3):
+    wrapped = wrap_display_lines(lines)
+    self.pages = [wrapped[start:start + TEXT_ROWS] for start in range(0, len(wrapped), TEXT_ROWS)]
+    self.clock = clock
+    self.page_seconds = page_seconds
+    self.index = 0
+    self.page_started = clock()
+    self.screen = self.current_screen()
+
+  def current_screen(self):
+    return Text("\n".join(self.pages[self.index]), "mono", x=WIDTH // 2, y=HEIGHT // 2)
+
+  def blit(self, display):
+    if len(self.pages) > 1 and self.clock() - self.page_started >= self.page_seconds:
+      self.index = (self.index + 1) % len(self.pages)
+      self.page_started = self.clock()
+      self.screen = self.current_screen()
+    self.screen.blit(display)
 
 class StatusScreen(Component):
   def __init__(self, gpu_count, cpu_count):
@@ -199,7 +231,7 @@ def display_thread(display_factory, inventory_path, control_queue, stop, credent
       command, args = control_queue.get_nowait()
       if command == "text":
         state = DisplayState.TEXT
-        screen = Text("\n".join(args), "mono", x=WIDTH // 2, y=HEIGHT // 2)
+        screen = PagedText(args)
       elif command == "atext":
         state = DisplayState.TEXT
         screen = AnimatedText(args, "mono", x=WIDTH // 2, y=HEIGHT // 2)
