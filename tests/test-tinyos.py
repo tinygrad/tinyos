@@ -75,6 +75,9 @@ test "$partition_size" -gt "{expected_min}"
 test "$filesystem_size" -gt "{expected_min}"
 grep -qw iommu=on /proc/cmdline
 grep -qw amd_iommu=force_isolation /proc/cmdline
+test -f /etc/ssh/ssh_host_ed25519_key
+test -f /var/lib/tinybox/ssh-host-keys-generated
+test "$(systemctl is-active ssh.service)" = active
 test "$(cat /etc/modules-load.d/vfio-pci.conf)" = "vfio-pci"
 test "$(cat /etc/modprobe.d/vfio-pci.conf)" = "options vfio-pci disable_idle_d3=1"
 test -d /sys/module/vfio_pci

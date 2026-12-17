@@ -126,6 +126,11 @@ class SetupTest(unittest.TestCase):
     self.assertNotIn("@RUNTIME_BIN@", hardware_unit)
     self.assertIn("tinybox-display serve\n", (unit_dir / "tinybox-display.service").read_text())
     self.assertIn("tinybox-button\n", (unit_dir / "tinybox-button.service").read_text())
+    host_key_unit = (unit_dir / "tinybox-provision-host-keys.service").read_text()
+    self.assertIn("Before=ssh.service tinybox-provision.service\n", host_key_unit)
+    self.assertIn("RequiredBy=ssh.service tinybox-provision.service\n", host_key_unit)
+    self.assertIn("ConditionPathExists=!/var/lib/tinybox/ssh-host-keys-generated\n", host_key_unit)
+    self.assertIn("ExecStart=/root/.local/share/uv/tools/tinyos-runtime/bin/tinybox-provision-host-keys\n", host_key_unit)
     provision_unit = (unit_dir / "tinybox-provision.service").read_text()
     self.assertNotIn("ConditionPathExists=/etc/tinybox/provision-requested", provision_unit)
     self.assertIn("Before=multi-user.target\n", provision_unit)
@@ -135,6 +140,7 @@ class SetupTest(unittest.TestCase):
       ["enable", "tinybox-hardware.service"],
       ["enable", "tinybox-display.service"],
       ["enable", "tinybox-button.service"],
+      ["enable", "tinybox-provision-host-keys.service"],
       ["enable", "tinybox-provision.service"],
       ["enable", "tinybox-poweroff.service"],
       ["enable", "tinybox-reboot.service"],

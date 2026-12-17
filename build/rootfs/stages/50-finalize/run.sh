@@ -11,6 +11,7 @@ else
 fi
 
 rm -f /etc/ssh/ssh_host_*_key /etc/ssh/ssh_host_*_key.pub
+rm -f /var/lib/tinybox/ssh-host-keys-generated
 
 printf '%s\n' \
   "TINYOS_IMAGE_VERSION=${IMAGE_VERSION}" \

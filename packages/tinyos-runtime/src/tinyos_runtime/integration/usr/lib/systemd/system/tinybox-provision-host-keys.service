@@ -1,0 +1,12 @@
+[Unit]
+Description=tinybox SSH host key generation
+Before=ssh.service tinybox-provision.service
+ConditionPathExists=!/var/lib/tinybox/ssh-host-keys-generated
+
+[Service]
+Type=oneshot
+ExecStart=@RUNTIME_BIN@/tinybox-provision-host-keys
+RemainAfterExit=yes
+
+[Install]
+RequiredBy=ssh.service tinybox-provision.service
